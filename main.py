@@ -14,7 +14,7 @@ def get_pdf_path():
     """사용자로부터 PDF 파일 경로 입력받기"""
     print_info("파일 경로를 입력하거나 파일을 드래그해서 끌어오세요:")
     print(f"{Colors.CYAN}📁 파일 경로: {Colors.END}", end="")
-    pdf_path = input().strip().strip('"\'')  # 따옴표 제거
+    pdf_path = input().strip().strip('"\'').replace('\\ ', ' ')  # 따옴표 및 백슬래시 이스케이프 제거
     
     if not pdf_path:
         print_error("파일 경로가 입력되지 않았습니다.")
@@ -69,7 +69,7 @@ def main():
     
     # 명령행 인자로 파일이 제공된 경우
     if len(sys.argv) >= 2 and sys.argv[1].strip():
-        pdf_path = sys.argv[1].strip().strip('"\'')
+        pdf_path = sys.argv[1].strip().strip('"\'').replace('\\ ', ' ')
         pdf_path = os.path.abspath(pdf_path)
         
         if os.path.exists(pdf_path) and pdf_path.lower().endswith('.pdf'):

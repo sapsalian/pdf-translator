@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import threading
 from preprocess.paged_info import getFileInfo
 from preprocess.preprocess import preProcessPageInfos
 from styled_translate.draw_styled_blocks import replaceTranslatedFile
@@ -45,29 +46,28 @@ def translatePdfInParallel(pdf_path, src_lang, target_lang, max_workers=30):
     preProcessPageInfos(page_infos, src_lang, target_lang)  # 텍스트 전처리 등
 
     print_stage_progress("번역 중", 3, 4)
-    
+
     # 번역 애니메이션 시작
-    animation_running = [start_translation_animation("translation")]  # 리스트로 감싸서 수정 가능하게
-    
-    # 페이지별 번역 상황을 추적하기 위한 카운터
-    completed_pages = [0]  # 리스트로 감싸서 closure에서 수정 가능하게 함
-    
+    animation_running = [start_translation_animation("translation")]
+
+    completed_pages = [0]
+    lock = threading.Lock()
+
     def translate_page_with_progress(page_info):
         translateWithStyle(page_info, term_dict, src_lang, target_lang)
-        completed_pages[0] += 1
-        # 애니메이션을 잠시 멈추고 진행상황 출력
-        stop_animation(animation_running[0])
-        print_page_progress(completed_pages[0], total_pages)
-        print()  # 줄바꿈
-        # 마지막 페이지가 아니면 애니메이션 다시 시작
-        if completed_pages[0] < total_pages:
-            animation_running[0] = start_translation_animation()
-    
-    # 병렬 번역 처리: 각 페이지에 대해 translateWithStyle(page_info, term_dict) 호출
+        with lock:
+            completed_pages[0] += 1
+            count = completed_pages[0]
+            stop_animation(animation_running[0])
+            print_page_progress(count, total_pages)
+            print()
+            if count < total_pages:
+                animation_running[0] = start_translation_animation()
+
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         executor.map(translate_page_with_progress, page_infos)
-    
-    # 최종 애니메이션 중지
+
+    # executor 종료 후 남아있는 애니메이션 정리
     stop_animation(animation_running[0])
         
     # drawBlocks(page_infos, pdf_path, pdf_name, block_mark= True, class_mark= True)
