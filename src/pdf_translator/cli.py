@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 
 from .extract import extract
@@ -69,7 +70,11 @@ def main(argv: list[str] | None = None) -> int:
         if not os.environ.get("OPENAI_API_KEY"):
             print("환경 변수 OPENAI_API_KEY가 없습니다. 키를 설정하거나, --pseudo로 조판만 먼저 시험해 보세요.", file=sys.stderr)
             return 1
-        texts, failed = translate(units, lang, openai_ask(a.model), out.with_suffix(".json"))
+        usage = Counter()
+        texts, failed = translate(units, lang, openai_ask(a.model, usage), out.with_suffix(".json"))
+
+        if usage:
+            print(f"API 요청 {usage['calls']}번, 토큰 입력 {usage['in']:,} 출력 {usage['out']:,}")
 
     composer = Composer(doc, units, texts, lang)
     layouts = composer.compose()
