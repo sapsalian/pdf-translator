@@ -1,0 +1,83 @@
+"""pdf-translator 논문.pdf --to ko"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .extract import extract
+from .languages import LANGUAGES, language
+from .layout import Composer
+from .pseudo import SAMPLES, pseudo
+from .render import draw
+from .translate import openai_ask, translate
+from .units import make_units
+
+
+def page_list(text: str | None) -> list[int] | None:
+    if not text:
+        return None
+    out: list[int] = []
+    for part in text.split(","):
+        a, _, b = part.partition("-")
+        out += range(int(a), int(b or a) + 1)
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(prog="pdf-translator", description="논문 PDF를 원본의 모양을 지키며 번역합니다.")
+    ap.add_argument("pdf", type=Path)
+    ap.add_argument("--to", default="ko", metavar="언어", help="번역할 언어: " + " ".join(LANGUAGES))
+    ap.add_argument("-o", "--out", type=Path)
+    ap.add_argument("--pages", help="예: 1-3,7")
+    ap.add_argument("--model", default="gpt-4.1-mini")
+    ap.add_argument("--translations", type=Path, help="API 대신 쓸 번역 JSON(문단 번호 → 번역문)")
+    ap.add_argument("--export", type=Path, help="번역할 원문을 JSON으로 저장하고 끝냅니다")
+    ap.add_argument("--pseudo", action="store_true", help="API 없이 가짜 번역문으로 조판만 시험합니다")
+    a = ap.parse_args(argv)
+    try:
+        lang = language(a.to)
+    except KeyError:
+        ap.error(f"지원하지 않는 언어입니다: {a.to}")
+    if not a.pdf.exists():
+        ap.error(f"파일이 없습니다: {a.pdf}")
+
+    doc = extract(str(a.pdf), page_list(a.pages))
+    units = make_units(doc)
+    if not units:
+        print("번역할 글자를 찾지 못했습니다. 스캔한 PDF는 아직 지원하지 않습니다.", file=sys.stderr)
+        return 1
+    if a.export:
+        a.export.write_text(json.dumps({u.id: u.text for u in units}, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"원문 {len(units)}개를 {a.export}에 저장했습니다.")
+        return 0
+
+    out = a.out or a.pdf.with_name(f"{a.pdf.stem}-{lang.code}.pdf")
+    failed: list[str] = []
+    if a.pseudo:
+        if lang.code not in SAMPLES:
+            ap.error("--pseudo를 쓸 수 있는 언어: " + " ".join(SAMPLES))
+        texts = {u.id: pseudo(u.text, lang.code) for u in units}
+    elif a.translations:
+        texts = json.loads(a.translations.read_text(encoding="utf-8"))
+        failed = [u.id for u in units if u.id not in texts and u.kind != "cell"]
+    else:
+        texts, failed = translate(units, lang, openai_ask(a.model), out.with_suffix(".json"))
+
+    composer = Composer(doc, units, texts, lang)
+    layouts = composer.compose()
+    draw(doc, layouts, lang, str(out))
+    print(f"{out}\n본문 크기 {composer.common * lang.scale:.0%}, {len(layouts)}쪽")
+    for l in layouts:
+        if l.overflow:
+            print(f"주의: {l.page.number}쪽에 다 들어가지 않은 글이 있습니다 ({', '.join(l.overflow[:3])})")
+    if failed:
+        print(f"주의: 번역하지 못해 원문으로 남긴 문단 {len(failed)}개: {', '.join(failed[:8])}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
