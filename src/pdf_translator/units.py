@@ -24,12 +24,22 @@ def plain(markup: str) -> str:
     return TAG.sub("", markup)
 
 
+def needs_translation(p: Para) -> bool:
+    text = re.sub(r"(https?://|www\.)\S*(\s\S*[/.]\S*)*", " ", plain(p.text))
+    if not re.search(r"[A-Za-z\u00c0-\uffff]{2,}", text):
+        return False
+    # 표 안의 온전한 문장이나 여러 줄로 이어지는 글은 대개 모델 출력이나 예문이라, 옮기면 표가 보여 주려는 차이가 사라진다.
+    if p.kind == "cell" and len(text) > 60:
+        return False
+    return not (p.kind == "cell" and re.search(r"\w[.?!][\"'”’]?$", text.strip()) and len(text.split()) >= 4)
+
+
 def make_units(doc: Document) -> list[Unit]:
     units: list[Unit] = []
     owner: dict[str, Unit] = {}
     for page in doc.pages:
         for p in page.paras:
-            if p.kind in SKIP or not re.search(r"[A-Za-z\u00c0-\uffff]{2,}", plain(p.text)):
+            if p.kind in SKIP or not needs_translation(p):
                 continue
             if p.kind == "cell":          # 같은 말이 든 칸은 한 번만 옮긴다
                 key = "cell:" + plain(p.text)

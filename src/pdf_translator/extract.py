@@ -104,7 +104,9 @@ def make_line(runs: list[list[Char]]) -> Line:
     # 합자는 여러 글자가 같은 자리에 겹쳐 있으므로 글자가 아니라 조각 단위로 정렬한다.
     chars = [c for r in sorted(runs, key=lambda r: run_box(r)[0]) for c in r]
     sizes = Counter()
-    for c in chars:
+    # 문장 속 코드는 본문보다 조금 작게 쓰므로, 본문 글자가 섞여 있으면 줄의 크기를 정할 때 뺀다.
+    plain = [c for c in chars if c.c.isalpha() and not c.style.mono and not c.math]
+    for c in plain if len(plain) >= 4 else chars:
         if c.c.strip():
             sizes[round(c.size, 1)] += 1
     size = sizes.most_common(1)[0][0] if sizes else chars[0].size
@@ -168,7 +170,8 @@ def merge_runs(runs: list[list[Char]]) -> list[Line]:
             same = abs(base[i] - base[j]) < size * 0.18 and gap > -size * 0.5
             attached = tall > 0.45 and (mathy[i] or mathy[j] or min(main[i], main[j]) < size * 0.85) \
                 and abs(base[i] - base[j]) < size * 0.95
-            if gap > size * 0.6 and prose[i] and prose[j] and abs(main[i] - main[j]) > 0.8:
+            code = runs[i][0].style.mono != runs[j][0].style.mono and gap < size and abs(base[i] - base[j]) < size * 0.05
+            if gap > size * 0.6 and prose[i] and prose[j] and abs(main[i] - main[j]) > 0.8 and not code:
                 continue                    # 본문 옆 단에 놓인 각주
             if (same or attached) and gap > size * 0.6:
                 r, l = (i, j) if a[0] > b[0] else (j, i)
@@ -195,7 +198,15 @@ def merge_runs(runs: list[list[Char]]) -> list[Line]:
             out.append((line, g))
         else:
             out[k] = (make_line(out[k][1] + g), out[k][1] + g)
-    return [line for line, _ in out]
+    lines = [line for line, _ in out]
+    # 문장 속 코드가 다음 줄로 넘어가 한 줄을 다 차지하면 그 줄도 본문 크기로 본다.
+    for line in sorted(lines, key=lambda l: l.y):
+        if all(c.style.mono or c.math or not c.c.strip() for c in line.chars):
+            above = next((l for l in lines if 0 < line.y - l.y < l.size * 1.6 and overlap(l.box[0], l.box[2], line.box[0], line.box[2]) > 5
+                          and 0.75 < line.size / l.size < 0.97 and abs(l.chars[-1].size - line.size) < 0.3), None)
+            if above and (above.chars[-1].style.mono or above.chars[-1].math):
+                line.size = above.size
+    return lines
 
 
 # ---------------------------------------------------------------- 고정 영역
@@ -236,10 +247,16 @@ def find_tables(rules: list[Box], lines: list[Line], body: float) -> list[Box]:
         if len(group) >= 2:
             box = union(rules[k] for k in group)
             inside = [l for l in lines if contains(box, l.box, 2)]
-            if len(inside) >= 2 and box[3] - box[1] > body * 1.5:
+            if len(inside) >= 2 and box[3] - box[1] > body * 1.5 and not stacked_fractions(inside):
                 used.update(group)
                 tables.append(union([box] + [l.box for l in inside]))
     return merge_boxes(tables)
+
+
+def stacked_fractions(lines: list[Line]) -> bool:
+    """여러 줄 수식의 긴 분수 막대도 너비가 같은 가로선이 쌓인 모양이다. 숫자가 아니라 기호로 차 있으면 수식이다."""
+    solid = [c for l in lines for c in l.chars if c.c.strip() and not c.c.isdigit() and c.c not in ".,%+-±"]
+    return len(solid) > 10 and sum(c.math for c in solid) > 0.6 * len(solid) and any(BIG_SYMBOL.match(c.font) for c in solid)
 
 
 def max_gap(line: Line) -> float:
@@ -403,6 +420,9 @@ def reading_order(items: list, width: float) -> list[tuple[int, object]]:
 
 # ---------------------------------------------------------------- 문단
 
+FUNCTIONS = {"exp", "log", "max", "min", "arg", "argmax", "argmin", "softmax", "sin", "cos", "tanh", "det", "var", "ref", "SFT", "DPO"}
+
+
 def is_equation(line: Line, col: Box, body: float, numbered: bool = False) -> bool:
     solid = [c for c in line.chars if c.c.strip()]
     if not solid:
@@ -411,7 +431,7 @@ def is_equation(line: Line, col: Box, body: float, numbered: bool = False) -> bo
     if re.fullmatch(r"\(\d+(\.\d+)?[a-z]?\)", line.text.strip()) and line.box[0] > (col[0] + col[2]) / 2:
         return True
     words = [w for w in re.findall(r"[A-Za-z]{3,}", "".join(c.c if not c.math else " " for c in line.chars))
-             if w not in ("exp", "log", "max", "min", "arg", "softmax", "where", "and", "for", "ref", "SFT", "DPO")]
+             if w not in FUNCTIONS and w not in ("where", "and", "for")]
     numbered = numbered or bool(re.search(r"\(\d+(\.\d+)?[a-z]?\)$", line.text.strip()))
     offset = line.box[0] - col[0] > body * 1.5
     return (math > 0.45 and len(words) <= 2 and (offset or numbered)) or \
@@ -730,7 +750,9 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
                 continue
         groups.append((col, "text", [item]))
 
+    groups = keep_code([(g[0], "eq", g[2]) if g[1] == "text" and formula_block(g[2]) else g for g in groups])
     groups = absorb(groups, body)
+    grid = grid_items(groups)
     groups += [(0, "text", c) for c in beside]
     paras, flow, frames = [], [], []
     seen_abstract = number > 1
@@ -748,8 +770,10 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
         else:
             size = Counter(round(m.size, 1) for m in members).most_common(1)[0][0]
             kind = classify(members, box, size, cbox, number, height, body, seen_abstract, in_refs, page, largest)
+            if id(members) in grid and kind in ("body", "list", "small"):
+                kind = "cell"
             text = " ".join(m.text for m in members)
-            if re.fullmatch(r"(\d+\.?\s*)?(References|Bibliography|REFERENCES)", text.strip()):
+            if re.fullmatch(r"(\d+\.?\s*)?(\w+\s+)?(References|Bibliography|Works Cited)", text.strip(), re.I):
                 in_refs, kind = True, "ref"
             elif in_refs and kind == "heading":
                 in_refs = False
@@ -831,14 +855,58 @@ def add_cells(paras: list[Para], cells, number: int, words: Counter) -> None:
 
 def mostly_math(line: Line) -> bool:
     solid = [c for c in line.chars if c.c.strip()]
-    words = re.findall(r"[^\W\d_]{3,}", "".join(" " if c.math else c.c for c in line.chars))
+    words = [w for w in re.findall(r"[^\W\d_]{3,}", "".join(" " if c.math else c.c for c in line.chars)) if w not in FUNCTIONS]
     return bool(solid) and sum(c.math for c in solid) > 0.45 * len(solid) and len(words) <= 1
+
+
+def formula_block(lines: list[Line]) -> bool:
+    """들여 쓰지 않았고 번호도 없지만 기호로만 이루어진 덩어리."""
+    solid = sum(bool(c.c.strip()) for l in lines for c in l.chars)
+    return solid >= 12 and all(mostly_math(l) for l in lines)
+
+
+CODE = re.compile(r"^\s*(import|from|def|class|return|for|while|if)\s.*[:.(\w]$|\w+\([^)]*\)\s*$|^\s*[\w, ]+ = \S|[{};]\s*$|[=!]=")
+
+
+def keep_code(groups: list) -> list:
+    """고정폭 글꼴로 쓴 프로그램 코드는 수식처럼 원본을 그대로 옮긴다. 고정폭으로 쓴 산문(프롬프트 등)은 번역한다."""
+    mono = [g[1] == "text" and base_style(g[2]).mono for g in groups]
+    out, i = list(groups), 0
+    while i < len(groups):
+        j = i
+        while j < len(groups) and mono[j]:
+            j += 1
+        lines = [l for g in groups[i:j] for l in g[2]]
+        if len(lines) >= 2 and sum(bool(CODE.search(l.text)) for l in lines) >= max(2, len(lines) * 0.3):
+            for k in range(i, j):
+                out[k] = (groups[k][0], "eq", groups[k][2])
+        i = max(j, i + 1)
+    return out
+
+
+def grid_items(groups: list) -> set[int]:
+    """이름 목록처럼 짧은 항목을 바둑판으로 늘어놓은 곳. 순서대로 흘리지 않고 제자리에서 옮긴다."""
+    short = [(m[0].box, id(m)) for _, what, m in groups if what == "text" and len(m) == 1 and len(m[0].text) < 45]
+    rows: list[list] = []
+    for box, key in sorted(short, key=lambda x: (round(x[0][1]), x[0][0])):
+        if rows and abs(rows[-1][0][0][1] - box[1]) < 2.5 and box[0] > rows[-1][-1][0][2]:
+            rows[-1].append((box, key))
+        else:
+            rows.append([(box, key)])
+    wide = [r for r in rows if len(r) >= 3]
+    out: set[int] = set()
+    for r in wide:
+        near = [q for q in rows if q is not r and abs(q[0][0][1] - r[0][0][1]) < 40
+                and all(any(abs(b[0] - c[0]) < 6 for c, _ in r) for b, _ in q)]
+        if any(len(q) >= 3 for q in near):
+            out |= {k for q in [r] + near for _, k in q}
+    return out
 
 
 def absorb(groups: list, body: float) -> list:
     """수식 바로 아래의 작은 설명이나 외따로 떨어진 숫자를 그 수식에 합친다."""
     eqs = [(union(m.box for m in g[2]), g) for g in groups if g[1] == "eq"]
-    out = []
+    rest, out = [], []
     for g in groups:
         if g[1] == "text":
             b = union(m.box for m in g[2])
@@ -850,7 +918,9 @@ def absorb(groups: list, body: float) -> list:
             if home:
                 home[2].extend(g[2])
                 continue
-        elif g[1] == "eq" and out and out[-1][1] == "eq" and out[-1][0] == g[0] and \
+        rest.append(g)
+    for g in rest:          # 설명을 다 붙인 뒤에 이웃한 수식을 합친다
+        if g[1] == "eq" and out and out[-1][1] == "eq" and out[-1][0] == g[0] and \
                 overlap(*[f(m.box[k] for m in q[2]) for q in (out[-1], g) for f, k in ((min, 1), (max, 3))]) > -body * 0.5:
             out[-1][2].extend(g[2])
             continue
@@ -883,6 +953,13 @@ def wrap_limit(line: Line, col: Box, solid: list[Box]) -> float:
     return limit
 
 
+def capital_heading(members: list[Line], text: str) -> bool:
+    """굵지도 크지도 않고 대문자로만 쓴 제목. 작은 대문자는 글자 크기가 섞여 있어 크기로는 알 수 없다."""
+    letters = [c for c in text if c.isalpha()]
+    return len(members) <= 2 and 4 <= len(letters) and len(text) < 120 and all(c.isupper() for c in letters) \
+        and bool(HEADING_NO.match(text) or re.fullmatch(r"(APPENDIX|APPENDICES|ABSTRACT|ACKNOWLEDGE?MENTS?|SUPPLEMENTARY MATERIALS?)", text.strip()))
+
+
 def is_prose(members: list[Line], text: str) -> bool:
     """"초록"이라는 제목 없이 바로 시작하는 본문을 저자·소속 목록과 가른다. 이름과 기관은 대부분 대문자로 시작한다."""
     words = [w for w in re.findall(r"[^\W\d_]+", text) if len(w) > 1]
@@ -899,6 +976,8 @@ def classify(members, box, size, col, number, height, body, seen_abstract, in_re
     if number == 1 and box[1] < height * 0.35 and not re.match(r"\d", text) and not seen_abstract \
             and (size > body * 1.3 or (size > body * 1.15 and size >= largest - 0.3)):
         return "title"
+    if capital_heading(members, text):
+        return "heading"
     if in_refs and not (size > body + 0.8 or (style.bold and len(text) < 80)):
         return "ref"
     if size < body - 0.7 and box[1] > height * 0.6 and (members[0].chars[0].size < size - 0.8 or re.match(r"[\d*†‡§]", text)):

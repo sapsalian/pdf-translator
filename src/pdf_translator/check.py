@@ -60,6 +60,8 @@ def broken_words(page: pymupdf.Page, words: set[str]) -> int:
     count = 0
     for (a, _), (b, _) in zip(rows, rows[1:]):
         x, y = re.search(r"(\S+)\s*$", a), re.match(r"\s*(\S+)", b)
+        if x and y and re.match(r"[\u0e00-\u0e7f\u3040-\u30ff\u4e00-\u9fff]", x[1][-1] + y[1][0]):
+            continue                        # 띄어 쓰지 않는 글자는 어디서 줄을 바꿔도 된다
         if x and y and x[1] not in words and y[1] not in words and x[1] + y[1] in words:
             count += 1
     return count
