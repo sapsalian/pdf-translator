@@ -4,6 +4,8 @@ import re
 import pymupdf
 import pytest
 
+from pathlib import Path
+
 from pdf_translator.check import collisions, glyphs
 from pdf_translator.cli import main
 from pdf_translator.extract import extract
@@ -193,6 +195,12 @@ def test_lost_bracket_is_noticed():
     assert unbalanced("using PPO [{{1}}39{{/1}}].", "PPO [{{1}}39{{/1}}를 사용한다.")
     assert not unbalanced("using PPO [{{1}}39{{/1}}].", "PPO [{{1}}39{{/1}}]를 사용한다.")
     assert not unbalanced("a) first", "a) 첫째")
+
+
+def test_bundled_fonts_are_found():
+    from pdf_translator.languages import ASSETS, LATIN_SANS, SYMBOLS, locate
+    for name in SYMBOLS + ("NotoSansKR-Bold.ttf",) + sum(LATIN_SANS.values(), ()):
+        assert locate(name) and ASSETS in Path(locate(name)).parents
 
 
 def rows(text, code, width=120):
