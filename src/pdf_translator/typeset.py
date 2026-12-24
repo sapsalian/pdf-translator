@@ -40,7 +40,8 @@ class Face:
             buf.guess_segment_properties()
             buf.direction = "rtl" if rtl else "ltr"
             buf.language = lang
-            hb.shape(self.font, buf, {})
+            # 터키어용 i는 모양이 같은 다른 글리프로 바뀌어, 복사하면 엉뚱한 글자가 나온다.
+            hb.shape(self.font, buf, {"locl": False, "liga": False} if lang == "tr" else {})
             glyphs = [(i.codepoint, p.x_advance / self.upem, p.x_offset / self.upem, p.y_offset / self.upem)
                       for i, p in zip(buf.glyph_infos, buf.glyph_positions)]
             self.cache[key] = (glyphs, sum(g[1] for g in glyphs))
@@ -73,6 +74,9 @@ class Fonts:
         if bold and heavy:
             out.append((heavy, False, slant, "any"))
         out.append((main, bold and not heavy, slant, "any"))
+        spare = L.first_font(lang.sans)             # 명조에 없는 글자는 같은 언어의 고딕에서 먼저 찾는다
+        if spare != main:
+            out.append((spare, bold, slant, "any"))
         out += [(L.first_font([s]), bold, False, "any") for s in L.SYMBOLS]
         return [o for o in out if o[0]]
 
@@ -320,6 +324,29 @@ def split_long(unit: list[Piece], limit: float, shaped: Shaped) -> list[list[Pie
     return out
 
 
+def pair_brackets(chars: list[dict], base: int) -> None:
+    """괄호 짝의 방향을 맞춘다(유니코드 양방향 알고리즘 N0). python-bidi에는 이 단계가 없어 vLLM [17]의 괄호가 갈라진다."""
+    side = {"L": "L", "R": "R", "AL": "R", "EN": "R", "AN": "R"}
+    along, stack, pairs = "R" if base else "L", [], []
+    for i, c in enumerate(chars):
+        if c["type"] != "ON":
+            continue
+        if c["ch"] in "([{":
+            stack.append(i)
+        elif c["ch"] in ")]}":
+            opener = "([{"[")]}".index(c["ch"])]
+            at = next((k for k in reversed(range(len(stack))) if chars[stack[k]]["ch"] == opener), None)
+            if at is not None:
+                pairs.append((stack[at], i))
+                del stack[at:]
+    for a, b in sorted(pairs):
+        inside = {side.get(c["type"]) for c in chars[a + 1:b]} - {None}
+        if not inside:
+            continue
+        before = next((side[c["type"]] for c in reversed(chars[:a]) if c["type"] in side), along)
+        chars[a]["type"] = chars[b]["type"] = along if along in inside else before
+
+
 def levels(text: str, rtl: bool) -> list[int]:
     """유니코드 양방향 알고리즘으로 구한 글자별 깊이. 홀수면 오른쪽에서 왼쪽으로 쓴다."""
     base = int(rtl)
@@ -331,6 +358,7 @@ def levels(text: str, rtl: bool) -> list[int]:
     bidi.get_embedding_levels(sample, storage)
     bidi.explicit_embed_and_overrides(storage)
     bidi.resolve_weak_types(storage)
+    pair_brackets(storage["chars"], base)
     bidi.resolve_neutral_types(storage, False)
     bidi.resolve_implicit_levels(storage, False)
     found = [c["level"] for c in storage["chars"]]

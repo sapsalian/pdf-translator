@@ -38,7 +38,7 @@ LANGUAGES = {l.code: l for l in [
              ("NotoSansJP-Regular.ttf", "YuGothR.ttc"), ("NotoSansJP-Bold.ttf", "YuGothB.ttc"), breaks="char", indent_em=1.0),
     Language("zh", "Simplified Chinese", 0.92, (1.35, 1.70), ("NotoSerifSC-Regular.ttf", "simsun.ttc"), ("NotoSerifSC-Bold.ttf",),
              ("NotoSansSC-Regular.ttf", "msyh.ttc"), ("NotoSansSC-Bold.ttf", "msyhbd.ttc"), breaks="char", indent_em=2.0),
-    Language("zh-TW", "Traditional Chinese", 0.92, (1.35, 1.70), ("NotoSerifTC-Regular.ttf", "mingliub.ttc"), ("NotoSerifTC-Bold.ttf",),
+    Language("zh-TW", "Traditional Chinese", 0.92, (1.35, 1.70), ("NotoSerifTC-Regular.ttf", "mingliu.ttc"), ("NotoSerifTC-Bold.ttf",),
              ("NotoSansTC-Regular.ttf", "msjh.ttc"), ("NotoSansTC-Bold.ttf", "msjhbd.ttc"), breaks="char", indent_em=2.0),
     Language("en", "English", 1.0, (1.10, 1.30), **LATIN),
     Language("de", "German", 0.98, (1.10, 1.30), **LATIN),

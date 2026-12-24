@@ -10,6 +10,7 @@ from pdf_translator.check import collisions, glyphs
 from pdf_translator.cli import main
 from pdf_translator.extract import extract
 from pdf_translator.languages import LANGUAGES, language
+from pdf_translator.pipeline import build
 from pdf_translator.pseudo import SAMPLES, pseudo
 from pdf_translator.translate import POLITE, acceptable, translate
 from pdf_translator.typeset import Fonts, Shaped, parse
@@ -201,6 +202,64 @@ def test_bundled_fonts_are_found():
     from pdf_translator.languages import ASSETS, LATIN_SANS, SYMBOLS, locate
     for name in SYMBOLS + ("NotoSansKR-Bold.ttf",) + sum(LATIN_SANS.values(), ()):
         assert locate(name) and ASSETS in Path(locate(name)).parents
+
+
+def test_text_gives_way_to_a_longer_caption(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    words, y = (LEFT + RIGHT + LEFT).split(), 100
+    while words:
+        right, line = (380 if y < 236 else 540), []
+        wide = lambda ws: sum(pymupdf.get_text_length(w, "tiro", 10) for w in ws)
+        while words and wide(line + words[:1]) + 2.5 * len(line) < right - 60:
+            line.append(words.pop(0))
+        x, gap = 60, (right - 60 - wide(line)) / max(1, len(line) - 1) if words else 2.5
+        for w in line:                      # 논문처럼 양쪽 끝을 맞춘다
+            page.insert_text((x, y), w, fontname="tiro", fontsize=10)
+            x += wide([w]) + gap
+        y += 12
+    for ry in (92, 106, 206):
+        page.draw_line((400, ry), (540, ry), width=0.8)
+    for i in range(8):
+        page.insert_text((410, 102 + i * 13.5), f"Model {i}", fontname="tiro", fontsize=9)
+        page.insert_text((500, 102 + i * 13.5), f"{i * 7}.{i}", fontname="tiro", fontsize=9)
+    page.insert_text((400, 224), "Table 1: Model architecture.", fontname="tiro", fontsize=9)
+    src, out = tmp_path / "c.pdf", tmp_path / "o.pdf"
+    doc.save(src)
+    units = make_units(extract(str(src)))
+    caption = next(u for u in units if u.kind == "caption")
+    texts = {u.id: pseudo(u.text, "de") for u in units}
+    texts[caption.id] = "Tabelle 1: Eine deutlich längere Beschreibung der gesamten Architektur des Modells mit allen Schichten, Parametern und Einstellungen."
+    build(str(src), texts, "de", str(out))
+    spans = [x for b in pymupdf.open(out)[0].get_text("dict")["blocks"] for l in b.get("lines", []) for x in l["spans"]
+             if x["text"].strip() and x["bbox"][1] > 208 and x["bbox"][2] > 402]
+    small = next(x["size"] for x in spans if "Tabelle" in x["text"])       # 캡션은 본문보다 글자가 작다
+    ours = [x["bbox"] for x in spans if abs(x["size"] - small) < 0.1]
+    under = [x["bbox"] for x in spans if x["size"] > small + 0.3]
+    assert len({round(b[1]) for b in ours}) > 2 and min(b[1] for b in under) > max(b[3] for b in ours) - 3
+
+
+def test_brackets_stay_together_in_right_to_left_text():
+    from pdf_translator.typeset import levels
+    text = "خادم vLLM [17] و"
+    found = dict(zip(text, levels(text, True)))
+    assert found["["] == found["]"] == found["v"] == found["7"]
+    text = "العنوان (vLLM) هنا"
+    found = dict(zip(text, levels(text, True)))
+    assert found["("] == found[")"] == 1 and found["v"] == 2
+
+
+@pytest.mark.parametrize("code", sorted(LANGUAGES))
+def test_every_language_has_its_letters(code):
+    letters = {"ko": "한국어", "ja": "日本語かなカナ", "zh": "简体汉语查值", "zh-TW": "繁體漢語查值它", "vi": "ạếữđ", "tr": "ğışİ", "pl": "łąężź",
+               "ru": "жщыё", "uk": "їєґі", "el": "άέήώ", "ar": "العربية", "fa": "پچژگ", "he": "עברית", "hi": "हिन्दी", "th": "ภาษาไทย"}
+    for serif in (True, False):
+        assert not Fonts(language(code), serif).missing(letters.get(code, "éüñçãøß"))
+
+
+def test_turkish_letters_can_be_copied():
+    f = Fonts(language("tr"), True).pick("i", Style())
+    assert [g[0] for g in f.shape("fi", False, "tr")[0]] == [f.font.get_nominal_glyph(ord(c)) for c in "fi"]
 
 
 def rows(text, code, width=120):

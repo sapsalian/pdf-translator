@@ -157,13 +157,14 @@ class Composer:
     def stacked(a: Box, b: Box) -> bool:
         return abs(a[0] - b[0]) < 6 and abs(a[3] - b[1]) < 0.5
 
-    def frames(self, page: Page, extend: bool) -> list[Box]:
+    def frames(self, page: Page, extend: bool, scale: float = 1.0) -> list[Box]:
+        frames = self.wrapped(page, scale)
         if not extend:
-            return page.frames
+            return frames
         out = []
-        for i, f in enumerate(page.frames):
+        for i, f in enumerate(frames):
             limit = max(self.bottom, f[3])
-            walls = [place(x) for x in page.fixed if not x.movable] + [g for j, g in enumerate(page.frames) if j != i] + \
+            walls = [place(x) for x in page.fixed if not x.movable] + [g for j, g in enumerate(frames) if j != i] + \
                     [place(p) for p in page.paras if p not in page.flow]
             for b in walls:
                 if b[1] > f[3] - 2 and overlap(f[0], f[2], b[0], b[2]) > 4:
@@ -171,9 +172,30 @@ class Composer:
             out.append((f[0], f[1], f[2], max(f[3], limit)))
         return out
 
+    def wrapped(self, page: Page, scale: float) -> list[Box]:
+        """본문이 감싸는 표의 캡션이 길어지면, 그만큼 아래 본문이 늦게 넓어지게 한다."""
+        frames = list(page.frames)
+        for p in page.paras:
+            job = self.jobs[page.number].get(p.id)
+            if p.kind != "caption" or p in page.flow or not job or not job.shaped:
+                continue
+            home = place(p)
+            for k in range(1, len(frames)):
+                f, g = frames[k - 1], frames[k]
+                if abs(f[0] - g[0]) > 6 or abs(f[3] - g[1]) > p.size or g[1] < home[3] - 2 or g[1] > home[3] + p.size * 2 or overlap(home[0], home[2], g[0], g[2]) < 2 \
+                        or overlap(home[0], home[2], f[0], f[2]) > 2:
+                    continue
+                box = self.room(page, p, union(frames))
+                size, leading = p.size * self.lang.scale * min(1.0, scale), self.lang.leading[0] + 0.12
+                rows = job.shaped.rows(lambda i: box[2] - box[0], size, min(p.indent, size * 2))
+                floor = home[1] + size * (ASCENT + DESCENT) + (len(rows) - 1) * size * min(self.lang.leading[1], leading) + size * 0.4
+                if g[1] < floor < g[3] - size * 2:
+                    frames[k - 1], frames[k] = (*f[:3], floor), (g[0], floor, *g[2:])
+        return frames
+
     def flow(self, page: Page, scale: float, leading: float, extend: bool) -> PageLayout:
         layout = PageLayout(page, scale=scale, leading=leading)
-        frames, jobs = self.frames(page, extend), self.jobs[page.number]
+        frames, jobs = self.frames(page, extend, scale), self.jobs[page.number]
         if not any(j.shaped for j in jobs.values()):
             return layout
         n, y, fresh = 0, frames[0][1], True
@@ -369,7 +391,7 @@ class Composer:
             for f in page.frames:
                 if f[0] - 3 <= home[0] and home[2] <= f[2] + 3:
                     left_limit, right_limit = max(left_limit, f[0]), min(right_limit, f[2])
-            for b in others:
+            for b in others + (page.frames if p.kind == "caption" and p not in page.flow else []):
                 if overlap(home[1], home[3], b[1], b[3]) > 2:
                     if b[0] >= home[2]:
                         right_limit = min(right_limit, b[0] - 8)
