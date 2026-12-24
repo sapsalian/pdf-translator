@@ -9,9 +9,11 @@ from pdf_translator.cli import main
 from pdf_translator.extract import extract
 from pdf_translator.languages import LANGUAGES, language
 from pdf_translator.pseudo import SAMPLES, pseudo
-from pdf_translator.translate import acceptable, translate
+from pdf_translator.translate import POLITE, acceptable, translate
 from pdf_translator.typeset import Fonts, Shaped, parse
+from pdf_translator.layout import Composer
 from pdf_translator.model import Style
+from pdf_translator.render import draw
 from pdf_translator.units import make_units
 
 LEFT = "The left column comes first and explains how the method reads a page. " * 7
@@ -76,6 +78,79 @@ def test_text_beside_a_table_never_runs_into_it(tmp_path):
         assert collisions(glyphs(pymupdf.open(out)[0])) <= 2, code
 
 
+def test_references_urls_and_sample_sentences_are_left_alone(tmp_path):
+    from pdf_translator.model import Para, Style as S
+    from pdf_translator.units import needs_translation
+
+    def para(kind, text):
+        return Para("x", 1, kind, [], (0, 0, 1, 1), 10, S(), text=text)
+    assert not needs_translation(para("footnote", "{{1}}2{{/1}}{{2}}https://huggingface.co/CarperAI/model_sft{{/2}}"))
+    assert not needs_translation(para("cell", "It is hot and windy."))
+    assert needs_translation(para("cell", "Number of heads"))
+    assert needs_translation(para("body", "It is hot and windy."))
+
+
+def test_name_grid_stays_in_place(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox((60, 60, 540, 200), LEFT, fontname="tiro", fontsize=10)
+    for i in range(12):
+        page.insert_text((66 + i % 4 * 115, 220 + i // 4 * 12), f"{i + 1}. Person Name", fontname="tiro", fontsize=10)
+    path = tmp_path / "grid.pdf"
+    doc.save(path)
+    kinds = [p.kind for p in extract(str(path), [1]).pages[0].paras]
+    assert kinds.count("cell") == 12
+
+
+def test_appendix_after_references_is_translated(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    y = 80
+    for text in (LEFT, "REFERENCES", "Ada Lovelace. Notes on the engine. Journal of Machines, 1843.", "10 APPENDIX", RIGHT):
+        page.insert_textbox((60, y, 540, y + 100), text, fontname="tiro", fontsize=10)
+        y += 110
+    path = tmp_path / "appendix.pdf"
+    doc.save(path)
+    text = text_of(make_units(extract(str(path))))
+    assert "right column" in text and "APPENDIX" in text and "Lovelace" not in text
+
+
+def test_smaller_inline_code_stays_in_its_sentence(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox((60, 60, 540, 160), LEFT, fontname="tiro", fontsize=11)
+    page.insert_text((60, 200), "Suming that the unlabeled sentence is", fontname="tiro", fontsize=11)
+    page.insert_text((60 + pymupdf.get_text_length("Suming that the unlabeled sentence is", "tiro", 11) + 7.5, 200), "my dog is", fontname="cour", fontsize=9)
+    page.insert_text((60, 213), "hairy", fontname="cour", fontsize=9)
+    page.insert_text((88, 213), ", we mask the fourth token of it.", fontname="tiro", fontsize=11)
+    path = tmp_path / "code.pdf"
+    doc.save(path)
+    text = re.sub(r"\{\{/?\d+\}\}", "", text_of(make_units(extract(str(path)))))
+    assert "sentence is my dog is hairy, we mask" in text
+
+
+def test_references_follow_their_column_when_mirrored(tmp_path):
+    doc = pymupdf.open()
+    first = doc.new_page()
+    first.insert_textbox((60, 80, 540, 200), LEFT, fontname="tiro", fontsize=10)
+    first.insert_text((60, 230), "References", fontname="tibo", fontsize=12)
+    first.insert_textbox((60, 250, 540, 290), "Ada Lovelace. Notes on the engine. Journal of Machines, 1843.", fontname="tiro", fontsize=10)
+    page = doc.new_page()
+    page.insert_textbox((60, 80, 290, 300), "Alan Turing. On computable numbers. Proceedings of the Society, 1936. " * 5, fontname="tiro", fontsize=10)
+    page.insert_text((60, 420), "A Appendix", fontname="tibo", fontsize=12)
+    page.insert_textbox((60, 440, 290, 600), LEFT, fontname="tiro", fontsize=10)
+    page.insert_textbox((310, 80, 540, 600), RIGHT, fontname="tiro", fontsize=10)
+    path, out = tmp_path / "refs.pdf", tmp_path / "refs.ar.pdf"
+    doc.save(path)
+    d = extract(str(path))
+    units = make_units(d)
+    lang = language("ar")
+    draw(d, Composer(d, units, {u.id: "نص عربي قصير للاختبار" for u in units}, lang).compose(), lang, str(out))
+    made = pymupdf.open(out)
+    spots = made[1].search_for("Alan Turing")
+    assert spots and all(r.x0 > 300 for r in spots)
+
+
 def rows(text, code, width=120):
     lang = language(code)
     rich = parse(text, Style(), {}, {})
@@ -113,6 +188,21 @@ def test_broken_tags_are_retried_then_reported(paper):
     assert failed == [u.id for u in units]
 
 
+def test_answers_attached_to_the_wrong_paragraph_are_asked_again():
+    from pdf_translator.units import Unit
+    texts = {"a": "Table 9: GPT-4 chooses GT over DPO.", "b": "Table 10: GPT-4 is wrong here.", "c": "It has 13 million rows."}
+    units = [Unit(k, "body", [], t, {}, {}) for k, t in texts.items()]
+    right = {"a": "표 9: GPT-4는 GT를 고른다.", "b": "표 10: 여기서 GPT-4는 틀렸다.", "c": "행이 1,300만 개이다."}
+    calls = []
+
+    def ask(prompt, batch):
+        calls.append(sorted(batch))
+        return {k: (right[k] if len(batch) == 1 else "대공황은 여러 나라를 위기로 몰았다.") for k in batch}
+    done, failed = translate(units, language("ko"), ask, workers=1)
+    assert done["a"] == right["a"] and done["b"] == right["b"] and done["c"] == right["c"] and not failed
+    assert calls.count(["c"]) == 1          # 정당한 숫자 변환은 되풀이해 묻지 않는다
+
+
 def test_cache_avoids_asking_again(paper, tmp_path):
     units = make_units(extract(str(paper)))
     cache = tmp_path / "c.json"
@@ -121,11 +211,42 @@ def test_cache_avoids_asking_again(paper, tmp_path):
     def never(prompt, batch):
         raise AssertionError("다시 요청하면 안 된다")
     assert translate(units, language("ko"), never, cache)[1] == []
+    units[0].text = "A different paragraph now has this number."
+    done, _ = translate(units, language("ko"), lambda p, b: {k: "새 번역" for k in b}, cache)
+    assert done[units[0].id] == "새 번역"
 
 
 def test_all_languages_find_a_font():
     for code in LANGUAGES:
         assert Fonts(language(code), True).pick("A", Style())
+
+
+def test_terms_and_tone_are_kept_consistent(tmp_path):
+    doc = pymupdf.open()
+    for text in (LEFT, RIGHT):
+        for _ in range(4):
+            page = doc.new_page()
+            page.insert_textbox((60, 100, 290, 500), text, fontname="tiro", fontsize=10)
+    path = tmp_path / "long.pdf"
+    doc.save(path)
+    units, prompts = make_units(extract(str(path))), []
+
+    def ask(prompt, batch):
+        if "text" in batch:
+            return {"left column": "왼쪽 단", "never seen": "없음"}
+        prompts.append(prompt)
+        polite = len(prompts) == 1
+        return {k: v + (" 설명합니다." if polite else " 설명한다.") for k, v in batch.items()}
+
+    done, failed = translate(units, language("ko"), ask, workers=1)
+    assert not failed and done["_glossary"] == "left column = 왼쪽 단"
+    assert "left column = 왼쪽 단" in prompts[0]
+    assert not any("합니다" in done[u.id] for u in units)
+
+
+def test_polite_endings_are_told_apart():
+    assert all(POLITE["ko"].search(t) for t in ("제안합니다.", "모델입니다", "감사드립니다."))
+    assert not any(POLITE["ko"].search(t) for t in ("사실이 아니다.", "의미를 지니다", "제안한다."))
 
 
 def test_missing_key_is_explained(paper, monkeypatch, capsys):
