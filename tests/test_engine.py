@@ -126,3 +126,9 @@ def test_cache_avoids_asking_again(paper, tmp_path):
 def test_all_languages_find_a_font():
     for code in LANGUAGES:
         assert Fonts(language(code), True).pick("A", Style())
+
+
+def test_missing_key_is_explained(paper, monkeypatch, capsys):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert main([str(paper), "--to", "ko"]) == 1
+    assert "OPENAI_API_KEY" in capsys.readouterr().err

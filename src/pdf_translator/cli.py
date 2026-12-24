@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -65,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
         texts = json.loads(a.translations.read_text(encoding="utf-8"))
         failed = [u.id for u in units if u.id not in texts and u.kind != "cell"]
     else:
+        if not os.environ.get("OPENAI_API_KEY"):
+            print("환경 변수 OPENAI_API_KEY가 없습니다. 키를 설정하거나, --pseudo로 조판만 먼저 시험해 보세요.", file=sys.stderr)
+            return 1
         texts, failed = translate(units, lang, openai_ask(a.model), out.with_suffix(".json"))
 
     composer = Composer(doc, units, texts, lang)
