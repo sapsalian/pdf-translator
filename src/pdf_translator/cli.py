@@ -35,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--to", default="ko", metavar="언어", help="번역할 언어: " + " ".join(LANGUAGES))
     ap.add_argument("-o", "--out", type=Path)
     ap.add_argument("--pages", help="예: 1-3,7")
-    ap.add_argument("--model", default="gpt-4.1-mini")
+    ap.add_argument("--model", default="gpt-6.1-terra", help="기본값 %(default)s. 비용을 10분의 1로 줄이려면 gpt-6-luna")
+    ap.add_argument("--effort", choices=("none", "low", "medium", "high"), help="모델의 추론 강도. 기본값은 그 모델의 가장 낮은 값")
     ap.add_argument("--translations", type=Path, help="API 대신 쓸 번역 JSON(문단 번호 → 번역문)")
     ap.add_argument("--export", type=Path, help="번역할 원문을 JSON으로 저장하고 끝냅니다")
     ap.add_argument("--pseudo", action="store_true", help="API 없이 가짜 번역문으로 조판만 시험합니다")
@@ -71,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
             print("환경 변수 OPENAI_API_KEY가 없습니다. 키를 설정하거나, --pseudo로 조판만 먼저 시험해 보세요.", file=sys.stderr)
             return 1
         usage = Counter()
-        texts, failed = translate(units, lang, openai_ask(a.model, usage), out.with_suffix(".json"))
+        texts, failed = translate(units, lang, openai_ask(a.model, usage, a.effort), out.with_suffix(".json"))
 
         if usage:
             print(f"API 요청 {usage['calls']}번, 토큰 입력 {usage['in']:,} 출력 {usage['out']:,}")

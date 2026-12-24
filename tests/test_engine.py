@@ -151,6 +151,50 @@ def test_references_follow_their_column_when_mirrored(tmp_path):
     assert spots and all(r.x0 > 300 for r in spots)
 
 
+def test_scale_of_large_numbers():
+    from pdf_translator.translate import amounts, spell, wrong_scale
+    assert amounts("7/13B models, 1.3 million rows and GPT-4 Base") == {"7B": 7 * 10**9, "13B": 13 * 10**9, "1.3 million": 1300000}
+    assert spell(33 * 10**9, "ko") == "330억" and spell(120 * 10**6, "ja") == "1億 2,000万"
+    for source, answer, wrong in (("33B parameters", "33억 파라미터", True), ("33B parameters", "330억 파라미터", False),
+                                  ("120M rows", "1억 2천만 행", False), ("80M rows", "8백만 행", True), ("100,000 rows", "10만 행", False)):
+        assert wrong_scale(source, answer, "ko") == wrong
+    assert not wrong_scale("33B parameters", "33 Milliarden Parameter", "de")
+
+
+def test_wrong_scale_and_broken_tags_are_asked_again():
+    from pdf_translator.units import Unit
+    units = [Unit("a", "body", [], "Mistral 7B has 7.3 billion parameters.", {}, {}), Unit("b", "body", [], "The {{1}}most{{/1}} important point.", {}, {})]
+    answers = {"a": ["Mistral 7B의 매개변수는 7.3억 개이다.", "Mistral 70억의 매개변수는 73억 개이다.", "Mistral 7B의 매개변수는 73억 개이다."], "b": ["가장 중요한 점이다.", "{{1}}가장{{/1}} 중요한 점이다."]}
+    prompts = []
+
+    def ask(prompt, batch):
+        prompts.append(prompt)
+        return {k: answers[k].pop(0) for k in batch}
+    done, failed = translate(units, language("ko"), ask, workers=1)
+    assert done["a"] == "Mistral 7B의 매개변수는 73억 개이다." and done["b"] == "{{1}}가장{{/1}} 중요한 점이다." and not failed
+    assert "7.3 billion = 73억" in prompts[0]
+    assert any("rejected for its tags" in p for p in prompts[1:])
+
+
+def test_merged_styling_is_better_than_leaving_the_source():
+    from pdf_translator.translate import usable
+    from pdf_translator.units import Unit
+    source = "{{1}}Best{{/1}} of {{1}}all{{/1}} is {{m1}}."
+    assert usable(source, "{{1}}모두 중 최고{{/1}}는 {{m1}}이다.")
+    assert not usable(source, "{{1}}모두 중 최고{{/1}}이다.")            # 수식이 빠짐
+    assert not usable(source, "{{1}}모두 중 최고는 {{m1}}이다.")         # 짝이 없음
+    unit = Unit("a", "body", [], source, {}, {})
+    done, failed = translate([unit], language("ko"), lambda p, b: {k: "{{1}}모두 중 최고{{/1}}는 {{m1}}이다." for k in b})
+    assert done["a"].startswith("{{1}}모두") and not failed
+
+
+def test_lost_bracket_is_noticed():
+    from pdf_translator.translate import unbalanced
+    assert unbalanced("using PPO [{{1}}39{{/1}}].", "PPO [{{1}}39{{/1}}를 사용한다.")
+    assert not unbalanced("using PPO [{{1}}39{{/1}}].", "PPO [{{1}}39{{/1}}]를 사용한다.")
+    assert not unbalanced("a) first", "a) 첫째")
+
+
 def rows(text, code, width=120):
     lang = language(code)
     rich = parse(text, Style(), {}, {})
