@@ -138,8 +138,18 @@ class Composer:
                 layout = self.flow(page, scale, low, extend)
         layout = layout or PageLayout(page, scale=scale)
         layout.moved += [Moved(x, x.spot[0], x.spot[1]) for x in page.fixed if x.spot]
+        self.carry(page, layout)
         self.place_fixed_text(page, layout, scale)
         return layout
+
+    def carry(self, page: Page, layout: PageLayout) -> None:
+        """단이 좌우로 바뀐 쪽에서는 번역하지 않는 문단(참고문헌 등)도 제 단을 따라 옮긴다."""
+        jobs = self.jobs[page.number]
+        for p in page.paras:
+            if p.spot and p.id not in jobs and p not in page.flow:
+                item = Fixed(page.number, "text", p.box, marks=frozenset(c.origin for l in p.lines for c in l.chars))
+                layout.moved.append(Moved(item, p.spot[0], p.spot[1]))
+                layout.replaced.append(p)
 
     # ------------------------------------------------------------ 본문 흐름
 
@@ -393,7 +403,8 @@ def mirror(page: Page) -> None:
     page.origins = [f[0] for f in page.frames]
     page.frames = [flip(f) for f in page.frames]
     captions = [p for p in page.paras if p.kind == "caption"]
-    wide = [c for c in captions if c.box[2] - c.box[0] > (axis - 2 * lefts[0]) * 0.6]
+    # 넓은 캡션뿐 아니라, 짧아도 쪽 한가운데를 가로지르는 캡션은 두 단에 걸친 그림의 것이다.
+    wide = [c for c in captions if c.box[2] - c.box[0] > (axis - 2 * lefts[0]) * 0.6 or c.box[0] + 6 < axis / 2 < c.box[2] - 6]
 
     def single(f: Fixed) -> bool:
         """한 단 안에 있고, 전체 폭 캡션이 딸린 그림의 일부가 아닌 것만 옮긴다."""
@@ -402,7 +413,11 @@ def mirror(page: Page) -> None:
 
     for item in [f for f in page.fixed if f.kind in ("table", "figure") and single(f)] + [p for p in page.paras if p not in page.flow]:
         target = flip(item.box)
-        if abs(target[0] - item.box[0]) > 12 and not (isinstance(item, Para) and item.kind in ("author", "title", "ref", "cell")):
+        if isinstance(item, Para) and item.kind == "ref":       # 내어쓰기가 지켜지게 단째로 옮긴다
+            side = [p.box for p in page.paras if p.kind == "ref" and (p.box[0] + p.box[2] < axis) == (item.box[0] + item.box[2] < axis)]
+            shift = axis - min(b[0] for b in side) - max(b[2] for b in side)
+            target = (item.box[0] + shift, item.box[1], item.box[2] + shift, item.box[3])
+        if abs(target[0] - item.box[0]) > 12 and not (isinstance(item, Para) and item.kind in ("author", "title", "cell")):
             item.spot = target
 
 

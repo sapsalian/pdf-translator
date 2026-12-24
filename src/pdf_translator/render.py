@@ -151,7 +151,7 @@ def draw(doc: Document, layouts: list[PageLayout], lang: Language, out_path: str
     needed: dict[int, set[Box]] = {}
     for layout in layouts:
         for m in layout.moved:
-            if m.item.kind == "equation":
+            if m.item.marks:
                 needed.setdefault(layout.page.number, set()).update(m.item.marks)
         for t in layout.texts:
             if t.piece.atom:
@@ -188,6 +188,13 @@ def draw(doc: Document, layouts: list[PageLayout], lang: Language, out_path: str
                 stamp(page, snippets.get(a.page, a.box, a.marks),
                       (x, t.y - (a.y - a.box[1]) * k, x + (a.box[2] - a.box[0]) * k, t.y + (a.box[3] - a.y) * k), a.box)
         areas = write_text(target, page, layout, lang)
+        for m in layout.moved:
+            if m.item.kind == "text":
+                for i, l in enumerate(layout.page.links):
+                    if contains(m.item.box, tuple(l["from"]), 1):
+                        dx, dy = m.x - m.item.box[0], m.y - m.item.box[1]
+                        x0, y0, x1, y1 = l["from"]
+                        areas.setdefault(layout.page.number * 10000 + i, []).append((x0 + dx, y0 + dy, x1 + dx, y1 + dy))
         relink(target, page, layout.page.links, dropped, areas, templates)
     target.subset_fonts()
     target.save(out_path, garbage=4, deflate=True, use_objstms=1)
