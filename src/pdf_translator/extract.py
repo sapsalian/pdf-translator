@@ -895,6 +895,8 @@ def survey(doc: pymupdf.Document):
                     serif += n if s["flags"] & 4 else -n
         text = re.sub(r"\S+-\n\S+", " ", page.get_text().translate(LIGATURES))      # 줄 끝에서 잘린 낱말은 세지 않는다
         words.update(w.lower() for w in re.findall(r"[A-Za-z]+(?:-[A-Za-z]+)*", text))
+    if not fonts:                    # 스캔한 PDF처럼 글자가 하나도 없는 문서
+        return 10.0, False, True, words
     main = fonts.most_common(1)[0][0]
     return sizes.most_common(1)[0][0], bool(ROMAN_CM.match(main)), serif > 0, words
 
