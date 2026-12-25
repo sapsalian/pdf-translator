@@ -1,59 +1,115 @@
 # PDF 번역기
 
-논문 PDF를 원본의 모양을 지키며 다른 언어로 번역합니다. 단, 표, 그림, 수식, 링크, 굵은 글씨와 색을 그대로 두고 글만 바꿉니다.
+[![test](https://github.com/sapsalian/pdf-translator/actions/workflows/test.yml/badge.svg)](https://github.com/sapsalian/pdf-translator/actions/workflows/test.yml) · [English](README.en.md)
 
-> v2는 개발 중입니다. 이전 버전은 태그 `v1.0-before-ai`에 있습니다.
+논문 PDF를 넣으면 **모양은 그대로, 글만 번역된 PDF**가 나옵니다. 단 나눔, 표, 그림, 수식, 링크, 굵은 글씨와 글자색이 제자리에 남습니다.
 
-## 실행
+![왼쪽은 영어 원문, 오른쪽은 한국어 번역본](docs/images/before-after.png)
 
-```bash
-pip install -e .            # 태국어까지 쓰려면 pip install -e ".[thai]"
-pdf-translator --install-fonts ko   # Mac, Linux에서는 처음 한 번. 필요한 글꼴을 받습니다
-export OPENAI_API_KEY=...   # Windows PowerShell: $env:OPENAI_API_KEY="..."
-pdf-translator 논문.pdf --to ko
+- 한국어, 일본어, 중국어, 독일어, 아랍어 등 [21개 언어](docs/usage.md#지원-언어)로 번역합니다.
+- 번역은 OpenAI API가 합니다. 26쪽 논문 한 편에 약 $0.17가 듭니다(2026년 12월 기준).
+- Windows, Mac, Linux에서 명령 한 줄로 씁니다.
+
+## 시작하기
+
+### 1. 준비물
+
+- [Python](https://www.python.org/downloads/) 3.11 이상. 3.12~3.14를 권합니다([이유](docs/usage.md#배치가-예시와-조금-다를-때)).
+- [Git](https://git-scm.com/downloads)
+- [OpenAI API 키](https://platform.openai.com/api-keys). ChatGPT 구독과는 별도로 결제합니다. 키 없이 먼저 [맛보기](#api-키-없이-맛보기)를 해 볼 수도 있습니다.
+
+### 2. 설치
+
+**Windows** (PowerShell)
+
+```powershell
+git clone --depth 1 https://github.com/sapsalian/pdf-translator.git
+cd pdf-translator
+python -m pip install -e .
+python -m pdf_translator --install-fonts ko
 ```
 
-`논문-ko.pdf`와 번역문 캐시 `논문-ko.json`이 만들어집니다. 중간에 끊겨도 이미 번역한 문단은 다시 요청하지 않습니다.
+**Mac, Linux**
 
-| 옵션 | 뜻 |
+```bash
+git clone --depth 1 https://github.com/sapsalian/pdf-translator.git
+cd pdf-translator
+python3 -m venv .venv && source .venv/bin/activate    # 새 터미널을 열 때마다 source .venv/bin/activate
+python -m pip install -e .
+python -m pdf_translator --install-fonts ko
+```
+
+마지막 줄은 한국어 글꼴을 받는 명령입니다. 다른 언어로 번역하려면 `ko` 대신 그 언어의 코드를 씁니다. 이미 있는 글꼴은 받지 않습니다.
+
+### 3. 번역
+
+API 키를 넣고, PDF 파일의 위치를 적어 실행합니다.
+
+**Windows** (PowerShell)
+
+```powershell
+$env:OPENAI_API_KEY="여기에 키"
+python -m pdf_translator "C:\논문\paper.pdf"
+```
+
+**Mac, Linux**
+
+```bash
+export OPENAI_API_KEY="여기에 키"
+python -m pdf_translator ~/논문/paper.pdf
+```
+
+원본과 같은 폴더에 `paper-ko.pdf`가 생깁니다. 함께 생기는 `paper-ko.json`은 번역문을 저장한 파일입니다. 이 파일이 있으면 중간에 멈췄다 다시 실행해도 끝난 문단은 다시 요청하지 않습니다.
+
+### API 키 없이 맛보기
+
+번역문이 들어 있는 예시로 결과를 바로 볼 수 있습니다. [이 논문](https://arxiv.org/pdf/2403.19399v3)을 `pdf-translator` 폴더에 `2403.19399v3.pdf`로 저장하고 실행하세요. 첫 쪽이 한국어로 바뀐 PDF가 생깁니다.
+
+```bash
+python -m pdf_translator 2403.19399v3.pdf --pages 1 --translations examples/translations/2403.19399.ko.json
+```
+
+## 자주 쓰는 명령
+
+| 하고 싶은 일 | 명령 |
 |---|---|
-| `--to ja` | 번역할 언어. 목록은 `pdf-translator --help` |
-| `--pages 1-3,7` | 일부 쪽만 |
-| `--model gpt-6-luna` | 번역 모델. 기본값은 `gpt-6.1-terra` |
-| `--effort low` | 모델의 추론 강도. 기본값은 그 모델의 가장 낮은 값 |
-| `--install-fonts ja` | 그 언어에 필요한 공개 글꼴(Noto, Tinos)을 Google Fonts에서 `~/.pdf-translator/fonts`에 받음. `all`은 모든 언어(약 126MB) |
-| `--pseudo` | API 없이 가짜 번역문으로 조판만 시험 |
-| `--export 원문.json` | 번역할 원문을 문단별로 저장 |
-| `--translations 번역.json` | API 대신 직접 만든 번역문 사용 |
+| 일본어로 번역 | `python -m pdf_translator paper.pdf --to ja` |
+| 1~3쪽과 7쪽만 번역 | `python -m pdf_translator paper.pdf --pages 1-3,7` |
+| 더 싼 모델로 번역(약 $0.02, 어색한 표현이 늘어남) | `python -m pdf_translator paper.pdf --model gpt-6-luna` |
+| 다른 이름으로 저장 | `python -m pdf_translator paper.pdf -o 결과.pdf` |
+| 모든 옵션 보기 | `python -m pdf_translator --help` |
 
-기본 모델로 26쪽 논문 한 편을 번역하는 데 약 $0.17가 듭니다. `gpt-6-luna`는 약 $0.02지만 어색한 표현이 더 많습니다. 비교 방법과 결과는 [docs/quality.md](docs/quality.md)에 있습니다(2026년 12월 가격).
+`python -m pdf_translator` 대신 짧게 `pdf-translator`라고 써도 됩니다. 모든 옵션과 문제 해결 방법은 [사용 설명서](docs/usage.md)에 있습니다.
 
-## 작동 방식
+## 결과 더 보기
 
-레이아웃 인식 모델 없이 PDF 안의 글자 좌표와 글꼴만으로 구조를 알아냅니다.
+수식은 원본의 것을 그대로 옮기고, 표는 칸을 지키며 글만 바꿉니다.
 
-1. **추출** (`extract.py`) 글자를 줄과 문단으로 묶고 단, 표, 그림, 수식, 각주를 구분해 읽는 순서를 정합니다.
-2. **번역** (`translate.py`) 문단 단위로 번역합니다. 서식과 수식은 `{{1}}…{{/1}}`, `{{m1}}` 태그로 표시하고, 먼저 용어표를 만들어 같은 용어를 같은 말로 옮기게 합니다. 태그나 괄호가 어긋나거나, 큰 수의 단위가 틀리거나(33B → 33억), 문체가 섞이거나, 다른 문단의 번역이 들어온 것으로 의심되는 응답은 다시 요청합니다.
-3. **배치** (`layout.py`, `typeset.py`) 번역문을 단에서 단으로 흘려 넣습니다. 길이가 달라지면 줄 간격을 먼저, 글자 크기를 나중에 조절하고 문서 전체의 크기를 맞춥니다. 오른쪽에서 왼쪽으로 쓰는 언어는 단 순서도 뒤집습니다.
-4. **그리기** (`render.py`) 원본에서 글만 지우고 번역문을 씁니다. 수식은 원본의 것을 그대로 옮깁니다.
+![한국어로 번역한 수식과 표](docs/images/formula-table.png)
 
-## 시험
+언어마다 줄바꿈 규칙이 다르고, 아랍어처럼 오른쪽에서 왼쪽으로 쓰는 언어는 단의 순서도 뒤집습니다.
 
-```bash
-pip install -e ".[dev,thai]"
-pdf-translator --install-fonts all
-pytest
-```
+![같은 논문의 일본어, 독일어, 아랍어 번역본](docs/images/languages.png)
 
-단위 시험과 별도로, 형식이 다른 논문 14편(arXiv 프리프린트, IEEE, CVPR, ACL, PRB, A&A, SciPost, EuroVis, PLOS ONE, eLife, 수학 논문)으로 사라진 글자, 겹침, 번역되지 않은 본문을 확인했습니다.
+<sub>그림 속 논문은 모두 CC BY 4.0으로 공개된 것입니다. [출처](docs/compare/README.md#원문과-라이선스)</sub>
 
-## 알려진 한계
+## 쓰기 전에 알아 둘 점
 
-- 스캔한 PDF는 지원하지 않습니다.
-- 21개 언어를 고를 수 있습니다. 전체 논문은 한국어, 일본어, 독일어, 아랍어로 확인했고, 나머지 17개는 논문 한 편의 앞 3쪽을 실제로 번역해 글자와 배치만 확인했습니다. 한국어 밖의 번역 품질은 평가하지 않았습니다.
-- 받아 둔 글꼴이 있으면 그것을, 없으면 컴퓨터에 설치된 글꼴을 씁니다. 받은 글꼴만으로 21개 언어를 조판하는 것은 Windows에서 확인했습니다. Mac과 Linux에서는 자동 시험만 돌립니다.
-- 긴 문장 속 수식은 중간에서 줄을 바꾸지 못합니다.
-- 큰 기호가 있는 수식 근처에서는 화면에 보이지 않는 원문 글자가 남아 복사나 검색에 걸릴 수 있습니다.
-- 프로그램 코드, 의사코드(Algorithm), 참고문헌, 저자 정보, 표 안의 예문은 번역하지 않습니다.
-- 문장마다 큰 수식이 끼어든 쪽(예: IEEE 두 단 논문의 증명 부록)에서는 글자가 겹치거나, 수식과 한 줄에 놓인 짧은 영어가 번역되지 않고 남을 수 있습니다.
-- 자동 검사는 조판과 누락, 숫자, 괄호만 봅니다. 오역은 걸러 내지 못합니다.
+- **스캔한 PDF는 번역하지 못합니다.** 글자를 마우스로 선택할 수 있는 PDF여야 합니다.
+- **PDF의 글이 OpenAI로 전송됩니다.** 밖으로 내보내면 안 되는 문서에는 쓰지 마세요.
+- **오역이 있을 수 있습니다.** 빠진 문단과 틀린 숫자는 자동으로 걸러 내지만, 뜻이 맞는지는 확인하지 못합니다. 중요한 내용은 원문과 비교하세요.
+- 참고문헌, 저자 정보, 프로그램 코드, 그림 속 글자는 원문 그대로 둡니다.
+- 영어 논문을 기준으로 만들고 시험했습니다. 큰 수식이 문장마다 끼어든 쪽에서는 글자가 겹칠 수 있습니다. [알려진 한계 전체](docs/usage.md#알려진-한계)
+
+## 더 알아보기
+
+| 문서 | 내용 |
+|---|---|
+| [사용 설명서](docs/usage.md) | 모든 옵션, 지원 언어, 글꼴, 문제 해결, 알려진 한계 |
+| [작동 방식](docs/how-it-works.md) | PDF 번역이 어려운 이유와 푼 방법, 코드 구조, 언어 추가와 테스트 |
+| [번역 품질 비교](docs/quality.md) | 모델별 품질과 비용을 비교한 방법과 결과 |
+| [v1에서 v2로](docs/history.md) | 처음 만든 버전과 달라진 점, 전후 비교 그림 |
+
+## 라이선스
+
+[AGPL v3](LICENSE)

@@ -4,7 +4,7 @@
 
 ## 원문과 라이선스
 
-이미지와 `examples/translations`의 번역문은 아래 논문을 번역하고 다시 조판한 것입니다. 세 논문 모두 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)으로 공개되어 있습니다. 원저자가 이 번역을 검토하거나 보증한 것은 아닙니다.
+이 폴더와 `docs/images`의 이미지, `examples/translations`의 번역문은 아래 논문을 번역하고 다시 조판한 것입니다. 세 논문 모두 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)으로 공개되어 있습니다. 원저자가 이 번역을 검토하거나 보증한 것은 아닙니다.
 
 - Rustem Yeshpanov, Alina Polonskaya, Huseyin Atakan Varol, [KazParC: Kazakh Parallel Corpus for Machine Translation](https://arxiv.org/abs/2403.19399), 1쪽
 - Rafael Rafailov, Archit Sharma, Eric Mitchell, Stefano Ermon, Christopher D. Manning, Chelsea Finn, [Direct Preference Optimization: Your Language Model is Secretly a Reward Model](https://arxiv.org/abs/2305.18290), 4쪽
