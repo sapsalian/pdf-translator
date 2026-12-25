@@ -11,6 +11,7 @@ from pdf_translator.check import collisions, glyphs
 from pdf_translator.cli import main
 from pdf_translator.extract import extract, reading_order
 from pdf_translator.languages import LANGUAGES, language
+from pdf_translator.messages import korean
 from pdf_translator.pipeline import build
 from pdf_translator.pseudo import SAMPLES, pseudo
 from pdf_translator.translate import POLITE, acceptable, translate
@@ -419,6 +420,44 @@ def test_missing_key_is_explained(paper, monkeypatch, capsys):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert main([str(paper), "--to", "ko"]) == 1
     assert "OPENAI_API_KEY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ui", ["en", "ko"])
+def test_messages_follow_the_users_language(paper, tmp_path, monkeypatch, capsys, ui):
+    monkeypatch.setenv("PDF_TRANSLATOR_UI", ui)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    blank = pymupdf.open()
+    blank.new_page()
+    pdf, some = str(paper), tmp_path / "some.json"
+    some.write_text("{}", encoding="utf-8")
+    for args in (["--help"], [], ["none.pdf"], [pdf, "--to", "xx"], [pdf, "--to", "fr", "--pseudo"], [pdf, "--to", "de"], [saved(blank, tmp_path)],
+                 [pdf, "--export", str(tmp_path / "e.json")], [pdf, "--to", "de", "--pseudo"], [pdf, "--to", "de", "--translations", str(some)]):
+        try:
+            main(args)
+        except SystemExit:
+            pass
+        said = "".join(capsys.readouterr()).replace(str(tmp_path), "")
+        assert bool(re.search("[가-힣]", said)) == (ui == "ko"), (args, said)
+
+
+def test_scanned_pdf_is_explained(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PDF_TRANSLATOR_UI", "en")
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_image(page.rect, pixmap=pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 60, 80), False))
+    assert main([saved(doc, tmp_path), "--to", "ko"]) == 1
+    assert "Scanned PDFs are not supported" in capsys.readouterr().err
+
+
+def test_message_language_comes_from_the_system(monkeypatch):
+    for name in ("PDF_TRANSLATOR_UI", "LC_ALL", "LC_MESSAGES", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANG", "ko_KR.UTF-8")
+    assert korean()
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+    assert not korean()
+    monkeypatch.setenv("PDF_TRANSLATOR_UI", "ko")
+    assert korean()
 
 
 def saved(doc, tmp_path):

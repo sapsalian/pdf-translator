@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from .messages import say
+
 ASSETS = Path(__file__).resolve().parents[2] / "static"
 FONTS = Path(os.environ.get("PDF_TRANSLATOR_FONTS") or Path.home() / ".pdf-translator" / "fonts")      # --install-fonts로 받은 것
 SYSTEM = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts", Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), Path("/Library/Fonts"),
@@ -78,7 +80,8 @@ SYMBOLS = ("NotoSansMath-Regular.ttf", "NotoSansSymbols-Regular.ttf", "NotoSansS
 def language(code: str) -> Language:
     code = ALIASES.get(code, ALIASES.get(code.lower(), code))
     if code not in LANGUAGES:
-        raise ValueError(f"지원하지 않는 언어입니다: {code} (가능: {', '.join(LANGUAGES)})")
+        codes = ", ".join(LANGUAGES)
+        raise ValueError(say(f"unsupported language: {code} (available: {codes})", f"지원하지 않는 언어입니다: {code} (가능: {codes})"))
     return LANGUAGES[code]
 
 

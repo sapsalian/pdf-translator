@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import languages as L
+from .messages import say as message
 
 COMMIT = "ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9"          # 누가 언제 받아도 같은 파일이 되도록 고정한다
 SOURCE = f"https://raw.githubusercontent.com/google/fonts/{COMMIT}/ofl/"
@@ -56,7 +57,9 @@ def advice(lang: L.Language) -> str | None:
     """원본 같은 모양을 내지 못하는 글꼴이 빠졌으면 무엇을 하면 되는지 알려 준다."""
     if L.first_font(lang.serif) and L.first_font(L.LATIN_SERIF[0, 0]):
         return None
-    return f"본문용 글꼴이 이 컴퓨터에 없어 다른 글꼴로 대신합니다. 설치: pdf-translator --install-fonts {lang.code}"
+    command = f"python -m pdf_translator --install-fonts {lang.code}"
+    return message(f"the preferred body font is missing, so another font was used. To install it: {command}",
+                   f"본문용 글꼴이 이 컴퓨터에 없어 다른 글꼴로 대신합니다. 설치: {command}")
 
 
 def usable(lang: L.Language) -> bool:
@@ -72,7 +75,7 @@ def checked(entry: tuple[str, int, str], fetch: Fetch) -> bytes:
     path, size, digest = entry
     data = fetch(SOURCE + urllib.parse.quote(path))
     if len(data) != size or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != digest:
-        raise ValueError(f"받은 글꼴이 원본과 다릅니다: {path}")
+        raise ValueError(message(f"the downloaded font is not the expected file: {path}", f"받은 글꼴이 원본과 다릅니다: {path}"))
     return data
 
 
@@ -106,7 +109,8 @@ def install(langs: list[L.Language], fetch: Fetch = download, say: Callable[[str
     names = list(dict.fromkeys(name for lang in langs for name in wanted(lang)))
     for name in names:
         entry = VARIABLE.get(name) or FIXED[name]
-        say(f"{name} 받는 중 ({entry[1] / 1e6:.1f}MB)")
+        size = f"{entry[1] / 1e6:.1f}MB"
+        say(message(f"Downloading {name} ({size})", f"{name} 받는 중 ({size})"))
         data = checked(entry, fetch)
         for file, content in (weights(data, name) if name in VARIABLE else {name: data}).items():
             store(L.FONTS / file, content)

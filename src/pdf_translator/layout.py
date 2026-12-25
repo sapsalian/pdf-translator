@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from statistics import median
 
 from .languages import Language
+from .messages import say
 from .model import Box, Document, Fixed, Page, Para, overlap, place, union
 from .typeset import Fonts, Piece, Rich, Row, Shaped, parse
 from .units import Unit
@@ -213,7 +214,7 @@ class Composer:
                 if y + height > frames[n][3] + 1.5 and n + 1 < len(frames):
                     n, y = n + 1, frames[n + 1][1]
                 if y + height > frames[n][3] + 1.5:
-                    layout.overflow.append(f"{page.number}쪽 수식")
+                    layout.overflow.append(say("formula", "수식"))
                 source = page.frames[item.frame] if item.frame < len(page.frames) else frames[n]
                 x = item.box[0] - self.origin.get((page.number, item.frame), source[0]) + frames[n][0]
                 layout.moved.append(Moved(item, x, y))

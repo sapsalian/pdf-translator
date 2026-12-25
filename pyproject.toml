@@ -1,7 +1,7 @@
 [project]
 name = "pdf-translator"
 version = "2.0.0.dev0"
-description = "논문 PDF를 원본의 모양을 지키며 여러 언어로 번역합니다"
+description = "Translate research paper PDFs while keeping the layout, formulas, tables and figures"
 requires-python = ">=3.11"
 dependencies = ["pymupdf>=1.26", "uharfbuzz>=0.50", "python-bidi>=0.6", "fonttools>=4.50", "pyphen>=0.17", "openai>=1.60"]
 
