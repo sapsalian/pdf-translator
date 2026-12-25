@@ -95,6 +95,7 @@ class Para:
     styles: dict[int, Style] = field(default_factory=dict)
     atoms: dict[int, Atom] = field(default_factory=dict)
     continues: str | None = None    # 앞 단·앞쪽에서 이어진 문단이면 그 id
+    rules: list[Box] = field(default_factory=list)     # 글 밑에 그은 밑줄
     room: Box | None = None         # 표의 칸이 쓸 수 있는 자리
     spot: Box | None = None         # 번역문을 놓을 자리(원래 자리와 다를 때)
 

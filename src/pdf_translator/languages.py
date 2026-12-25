@@ -7,8 +7,9 @@ from functools import lru_cache
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parents[2] / "static"
-SYSTEM = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts", Path("/usr/share/fonts"), Path("/Library/Fonts"),
-          Path("/System/Library/Fonts"), Path.home() / ".fonts", Path.home() / "Library/Fonts"]
+FONTS = Path(os.environ.get("PDF_TRANSLATOR_FONTS") or Path.home() / ".pdf-translator" / "fonts")      # --install-fonts로 받은 것
+SYSTEM = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts", Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), Path("/Library/Fonts"),
+          Path("/System/Library/Fonts"), Path.home() / ".fonts", Path.home() / ".local/share/fonts", Path.home() / "Library/Fonts"]
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,7 @@ class Language:
 
 
 LATIN = dict(serif=("NotoSerif-Regular.ttf", "times.ttf", "Tinos-Regular.ttf", "LiberationSerif-Regular.ttf"),
-             serif_bold=("NotoSerif-Bold.ttf", "timesbd.ttf", "LiberationSerif-Bold.ttf"),
+             serif_bold=("NotoSerif-Bold.ttf", "timesbd.ttf", "Tinos-Bold.ttf", "LiberationSerif-Bold.ttf"),
              sans=("NotoSans-Regular.ttf",), sans_bold=("NotoSans-Bold.ttf",), italic=True)
 
 LANGUAGES = {l.code: l for l in [
@@ -66,8 +67,8 @@ LANGUAGES = {l.code: l for l in [
 
 ALIASES = {"한국어": "ko", "일본어": "ja", "중국어": "zh", "영어": "en", "zh-cn": "zh", "zh-hans": "zh", "zh-hant": "zh-TW", "zh-tw": "zh-TW"}
 
-LATIN_SERIF = {(0, 0): ("times.ttf", "Tinos-Regular.ttf", "LiberationSerif-Regular.ttf"), (1, 0): ("timesbd.ttf", "LiberationSerif-Bold.ttf"),
-               (0, 1): ("timesi.ttf", "LiberationSerif-Italic.ttf"), (1, 1): ("timesbi.ttf", "LiberationSerif-BoldItalic.ttf")}
+LATIN_SERIF = {(0, 0): ("times.ttf", "Tinos-Regular.ttf", "LiberationSerif-Regular.ttf"), (1, 0): ("timesbd.ttf", "Tinos-Bold.ttf", "LiberationSerif-Bold.ttf"),
+               (0, 1): ("timesi.ttf", "Tinos-Italic.ttf", "LiberationSerif-Italic.ttf"), (1, 1): ("timesbi.ttf", "Tinos-BoldItalic.ttf", "LiberationSerif-BoldItalic.ttf")}
 LATIN_SANS = {(0, 0): ("NotoSans-Regular.ttf",), (1, 0): ("NotoSans-Bold.ttf",),
               (0, 1): ("NotoSans-Italic.ttf",), (1, 1): ("NotoSans-BoldItalic.ttf",)}
 MONO = ("NotoSansMono-Regular.ttf", "consola.ttf", "cour.ttf", "LiberationMono-Regular.ttf")
@@ -83,8 +84,8 @@ def language(code: str) -> Language:
 
 @lru_cache(None)
 def locate(name: str) -> str | None:
-    """프로젝트의 static 폴더를 먼저 찾고, 없으면 시스템 폰트를 쓴다."""
-    for root in [ASSETS] + SYSTEM:
+    """프로젝트의 static 폴더, 받아 둔 글꼴, 시스템 글꼴 순서로 찾는다."""
+    for root in [ASSETS, FONTS] + SYSTEM:
         if not root.is_dir():
             continue
         direct = root / name

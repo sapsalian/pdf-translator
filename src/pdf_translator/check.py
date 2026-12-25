@@ -16,7 +16,7 @@ def glyphs(page: pymupdf.Page) -> list[tuple[str, Box, float]]:
         for l in b.get("lines", []):
             for s in l["spans"]:
                 for c in s["chars"]:
-                    if c["c"].strip():
+                    if c["c"].strip() and c["c"] not in "\u200b\u200c\u200d":
                         x0, y0, x1, y1 = c["bbox"]
                         mid, h = c["origin"][1] - s["size"] * 0.3, s["size"] * 0.3
                         flat = abs(l["dir"][1]) < 0.01

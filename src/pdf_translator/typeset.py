@@ -33,6 +33,8 @@ class Face:
         return bool(self.font.get_nominal_glyph(ord(c)))
 
     def shape(self, text: str, rtl: bool, lang: str):
+        """(글리프, 폭, 위치, 원문)들과 전체 폭. 원문은 그 글리프가 나타내는 글자다.
+        글자 하나가 여러 글리프로 나뉘면(아랍 문자의 몸통과 점) 가장 넓은 글리프에만 적고 나머지는 비워 둔다."""
         key = (text, rtl)
         if key not in self.cache:
             buf = hb.Buffer()
@@ -40,10 +42,17 @@ class Face:
             buf.guess_segment_properties()
             buf.direction = "rtl" if rtl else "ltr"
             buf.language = lang
-            # 터키어용 i는 모양이 같은 다른 글리프로 바뀌어, 복사하면 엉뚱한 글자가 나온다.
-            hb.shape(self.font, buf, {"locl": False, "liga": False} if lang == "tr" else {})
-            glyphs = [(i.codepoint, p.x_advance / self.upem, p.x_offset / self.upem, p.y_offset / self.upem)
-                      for i, p in zip(buf.glyph_infos, buf.glyph_positions)]
+            buf.cluster_level = hb.BufferClusterLevel.MONOTONE_CHARACTERS
+            hb.shape(self.font, buf, {})
+            infos = buf.glyph_infos
+            starts = sorted({i.cluster for i in infos}) + [len(text)]
+            words = {a: text[a:b] for a, b in zip(starts, starts[1:])}
+            widest: dict[int, int] = {}
+            for k, (i, p) in enumerate(zip(infos, buf.glyph_positions)):
+                if i.cluster not in widest or p.x_advance > buf.glyph_positions[widest[i.cluster]].x_advance:
+                    widest[i.cluster] = k
+            glyphs = [(i.codepoint, p.x_advance / self.upem, p.x_offset / self.upem, p.y_offset / self.upem,
+                       words[i.cluster] if widest[i.cluster] == k else "") for k, (i, p) in enumerate(zip(infos, buf.glyph_positions))]
             self.cache[key] = (glyphs, sum(g[1] for g in glyphs))
         return self.cache[key]
 

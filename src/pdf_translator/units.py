@@ -29,8 +29,8 @@ def needs_translation(p: Para) -> bool:
     if not re.search(r"[A-Za-z\u00c0-\uffff]{2,}", text):
         return False
     # 표 안의 온전한 문장이나 여러 줄로 이어지는 글은 대개 모델 출력이나 예문이라, 옮기면 표가 보여 주려는 차이가 사라진다.
-    if p.kind == "cell" and len(text) > 60:
-        return False
+    if p.kind == "cell" and (len(p.lines) > 1 or len(text) > 60):
+        return len(text) < 250 and not re.search(r"[a-z][.?!][\"'”’]?(\s+[A-Z]|$)", text.strip())
     return not (p.kind == "cell" and re.search(r"\w[.?!][\"'”’]?$", text.strip()) and len(text.split()) >= 4)
 
 

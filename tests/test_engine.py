@@ -8,14 +8,14 @@ from pathlib import Path
 
 from pdf_translator.check import collisions, glyphs
 from pdf_translator.cli import main
-from pdf_translator.extract import extract
+from pdf_translator.extract import extract, reading_order
 from pdf_translator.languages import LANGUAGES, language
 from pdf_translator.pipeline import build
 from pdf_translator.pseudo import SAMPLES, pseudo
 from pdf_translator.translate import POLITE, acceptable, translate
 from pdf_translator.typeset import Fonts, Shaped, parse
 from pdf_translator.layout import Composer
-from pdf_translator.model import Style
+from pdf_translator.model import Char, Line, Style
 from pdf_translator.render import draw
 from pdf_translator.units import make_units
 
@@ -204,6 +204,34 @@ def test_bundled_fonts_are_found():
         assert locate(name) and ASSETS in Path(locate(name)).parents
 
 
+def test_fonts_are_installed_from_verified_files(tmp_path, monkeypatch):
+    import hashlib
+    from pdf_translator import fonts, languages as L
+    data = Path(L.locate("NotoSansSymbols2-Regular.ttf")).read_bytes()
+    sha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    monkeypatch.setattr(L, "FONTS", tmp_path / "fonts")
+    monkeypatch.setattr(L, "SYSTEM", [])                     # 글꼴이 하나도 깔리지 않은 컴퓨터
+    monkeypatch.setattr(fonts, "FIXED", {k: ("a b.ttf", len(data), sha) for k in fonts.FIXED})
+    monkeypatch.setattr(fonts, "VARIABLE", {})
+    L.locate.cache_clear()
+    try:
+        german, hindi = language("de"), language("hi")
+        assert fonts.usable(german) and fonts.advice(german) and not fonts.usable(hindi)
+        assert main(["--install-fonts", "xx"]) == 1
+        quiet = dict(say=lambda _: None)
+        with pytest.raises(ValueError):
+            fonts.install([german], fetch=lambda url: data[:-1] + b"x", **quiet)
+        assert not (tmp_path / "fonts").exists()
+        monkeypatch.setattr(fonts, "wanted", lambda lang, real=fonts.wanted: [n for n in real(lang) if n in fonts.FIXED])
+        urls = []
+        assert len(fonts.install([german], fetch=lambda url: urls.append(url) or data, **quiet)) == 4
+        assert urls[0].endswith("/ofl/a%20b.ttf") and fonts.advice(german) is None
+        assert fonts.install([german], fetch=None, **quiet) == []
+    finally:
+        monkeypatch.undo()
+        L.locate.cache_clear()
+
+
 def test_text_gives_way_to_a_longer_caption(tmp_path):
     doc = pymupdf.open()
     page = doc.new_page()
@@ -257,9 +285,20 @@ def test_every_language_has_its_letters(code):
         assert not Fonts(language(code), serif).missing(letters.get(code, "éüñçãøß"))
 
 
-def test_turkish_letters_can_be_copied():
-    f = Fonts(language("tr"), True).pick("i", Style())
-    assert [g[0] for g in f.shape("fi", False, "tr")[0]] == [f.font.get_nominal_glyph(ord(c)) for c in "fi"]
+@pytest.mark.parametrize("code,text", [("tr", "fikir"), ("de", "Auffassung"), ("ko", "한다."), ("he", "תקציר"), ("ar", "الانتباه"), ("hi", "प्रस्तुत"), ("th", "ที่นี่")])
+def test_letters_can_be_copied(tmp_path, code, text):
+    lang = language(code)
+    font = Fonts(lang, True).pick(text[0], Style())
+    found = [g[4] for g in font.shape(text, lang.rtl, code)[0]]
+    assert "".join(reversed(found) if lang.rtl else found) == text
+
+
+def test_spaces_and_hyphens_are_copied_as_typed(paper, tmp_path):
+    out = tmp_path / "o.pdf"
+    texts = {u.id: "well-known words " * 20 for u in make_units(extract(str(paper)))}
+    build(str(paper), texts, "de", str(out))
+    text = pymupdf.open(out)[0].get_text()
+    assert "well-known words" in text and "\u00ad" not in text
 
 
 def rows(text, code, width=120):
@@ -364,3 +403,118 @@ def test_missing_key_is_explained(paper, monkeypatch, capsys):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert main([str(paper), "--to", "ko"]) == 1
     assert "OPENAI_API_KEY" in capsys.readouterr().err
+
+
+def saved(doc, tmp_path):
+    path = tmp_path / "made.pdf"
+    doc.save(path)
+    return str(path)
+
+
+def column(page, x, top, lines, size=10):
+    for i, line in enumerate(lines):
+        page.insert_text((x, top + i * size * 1.2), line, fontname="tiro", fontsize=size)
+
+
+def test_columns_with_a_narrow_gap_stay_apart(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    left = ["left words fill the whole width of this first column", "and left words keep on going down until the end of it"] * 9
+    wide = max(pymupdf.get_text_length(l, "tiro", 10) for l in left)
+    column(page, 60, 100, left)
+    column(page, 60 + wide + 11, 100, ["right words fill the whole width of the other column", "and right words keep on going down to the very end"] * 9)
+    text = text_of(make_units(extract(saved(doc, tmp_path))))
+    assert text.rindex("left") < text.index("right")
+
+
+def test_lines_of_header_and_footer_do_not_make_a_table(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    column(page, 200, 100, ["This text sits between the line under the header and the line drawn over the footer"] * 28, 10)
+    for y in (60, 760):
+        page.draw_line((40, y), (570, y), width=0.5)
+    result = extract(saved(doc, tmp_path)).pages[0]
+    assert not [f for f in result.fixed if f.kind == "table"] and {p.kind for p in result.paras} == {"body"}
+
+
+def test_numbers_along_a_plot_belong_to_it(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    column(page, 60, 80, ["A paragraph of plain text comes before the plot and sets the usual size of letters."] * 5)
+    page.draw_rect((150, 200, 400, 350), width=0.5)
+    page.draw_polyline([(150 + i * 10, 340 - i * i * 0.2) for i in range(25)], width=1)
+    for i in range(4):
+        page.insert_text((122, 210 + i * 40), f"{-100 - i * 20}", fontname="tiro", fontsize=10)
+        page.insert_text((180 + i * 60, 363), f"{i * 20}", fontname="tiro", fontsize=10)
+    result = extract(saved(doc, tmp_path)).pages[0]
+    figure = next(f.box for f in result.fixed if f.kind == "figure")
+    assert figure[0] < 124 and figure[3] > 360
+    assert not any(re.search(r"\d", p.text) for p in result.paras)
+
+
+def test_wrapped_cells_are_one_text_but_listed_items_are_not(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y in (90, 106, 146, 200):
+        page.draw_line((60, y), (400, y), width=0.6)
+    column(page, 64, 102, ["Group"])
+    column(page, 200, 102, ["Status"])
+    column(page, 64, 117, ["Highest completed level", "of education"], 9)
+    column(page, 200, 117, ["162 finished high school and", "33 finished some university"], 9)
+    for i, name in enumerate(("dim", "n layers", "window size", "vocab size")):
+        page.insert_text((64, 157 + i * 11), name, fontname="tiro", fontsize=9)
+        page.insert_text((200, 157 + i * 11), str(i * 32), fontname="tiro", fontsize=9)
+    cells = [p.text for p in extract(saved(doc, tmp_path)).pages[0].paras if p.kind == "cell"]
+    assert "Highest completed level of education" in cells and "162 finished high school and 33 finished some university" in cells
+    assert {"dim", "n layers", "window size", "vocab size"} <= set(cells)
+
+
+def test_nothing_beside_a_wide_line_is_dropped():
+    def line(x0, y0, x1, y1, text):
+        chars = [Char(c, (x0, y0, x1, y1), x0, y1, 10, "Times", Style()) for c in text]
+        return Line(chars, (x0, y0, x1, y1), y1, 10)
+    columns = [line(x, 100 + i * 12, x + 230, 110 + i * 12, "body") for x in (50, 310) for i in range(20)]
+    wide, tail = line(60, 400, 330, 440, "wide"), line(450, 402, 540, 430, "tail")
+    order = [i for _, i in reading_order([*columns, wide, tail], 600)]
+    assert len(order) == 42 and any(i is tail for i in order)
+
+
+BODY = "Plain sentences of the article keep going from the left edge to the right edge here"
+
+
+def test_rules_repeated_on_every_page_are_not_a_table(tmp_path):
+    doc = pymupdf.open()
+    for _ in range(4):
+        page = doc.new_page()
+        column(page, 200, 90, [BODY] * 6)
+        column(page, 200, 200, ["Name          Score", "first          12", "second         34"], 9)
+        for y in (50, 190, 206, 230, 780):
+            page.draw_line((40 if y in (50, 780) else 200, y), (560, y), width=0.5)
+        column(page, 200, 300, [BODY] * 30)
+    for page in extract(saved(doc, tmp_path)).pages:
+        tables = [f.box for f in page.fixed if f.kind == "table"]
+        assert len(tables) == 1 and 180 < tables[0][1] and tables[0][3] < 240
+        assert sum("Plain sentences" in p.text and p.kind == "body" for p in page.paras) >= 2
+
+
+def test_small_notes_beside_the_text_are_read_apart(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    column(page, 190, 80, [BODY] * 40)
+    column(page, 36, 80, ["Funding: this work was paid for", "by a public research agency and", "by nobody else at all."], 7.5)
+    paras = extract(saved(doc, tmp_path)).pages[0].paras
+    note = next(p for p in paras if "Funding" in p.text)
+    assert "nobody else" in note.text and "Plain" not in note.text
+    assert not any("agency" in p.text for p in paras if p is not note)
+
+
+def test_plot_lines_hidden_by_a_clip_do_not_cover_the_next_column(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    left, right = ["The first column has lines of this very length"] * 20, ["The other column has text of this same length"] * 50
+    column(page, 60, 300, left)
+    column(page, 310, 80, right)
+    page.draw_polyline([(70 + i * 12, 240 - i * i * 0.2) for i in range(28)], width=1)      # 옆 단까지 뻗은 곡선
+    result = extract(saved(doc, tmp_path)).pages[0]
+    assert all(f.box[2] < 312 for f in result.fixed if f.kind == "figure")
+    assert sum(p.text.count("other column") for p in result.paras) == 50

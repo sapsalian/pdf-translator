@@ -8,8 +8,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from . import fonts
 from .extract import extract
-from .languages import LANGUAGES, language
+from .languages import FONTS, LANGUAGES, language
 from .layout import Composer
 from .pseudo import SAMPLES, pseudo
 from .render import draw
@@ -31,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="pdf-translator", description="논문 PDF를 원본의 모양을 지키며 번역합니다.")
-    ap.add_argument("pdf", type=Path)
+    ap.add_argument("pdf", type=Path, nargs="?")
     ap.add_argument("--to", default="ko", metavar="언어", help="번역할 언어: " + " ".join(LANGUAGES))
     ap.add_argument("-o", "--out", type=Path)
     ap.add_argument("--pages", help="예: 1-3,7")
@@ -40,13 +41,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--translations", type=Path, help="API 대신 쓸 번역 JSON(문단 번호 → 번역문)")
     ap.add_argument("--export", type=Path, help="번역할 원문을 JSON으로 저장하고 끝냅니다")
     ap.add_argument("--pseudo", action="store_true", help="API 없이 가짜 번역문으로 조판만 시험합니다")
+    ap.add_argument("--install-fonts", metavar="언어", help="그 언어에 필요한 글꼴을 Google Fonts에서 받아 둡니다. all은 모든 언어")
     a = ap.parse_args(argv)
+    if a.install_fonts:
+        try:
+            names = fonts.install(list(LANGUAGES.values()) if a.install_fonts == "all" else [language(a.install_fonts)])
+        except (ValueError, OSError) as e:
+            print(f"글꼴을 설치하지 못했습니다: {e}", file=sys.stderr)
+            return 1
+        print(f"글꼴 {len(names)}종을 {FONTS}에 설치했습니다." if names else "필요한 글꼴이 이미 있습니다.")
+        return 0
     try:
         lang = language(a.to)
-    except KeyError:
-        ap.error(f"지원하지 않는 언어입니다: {a.to}")
+    except ValueError as e:
+        ap.error(str(e))
+    if not a.pdf:
+        ap.error("번역할 PDF를 지정하세요")
     if not a.pdf.exists():
         ap.error(f"파일이 없습니다: {a.pdf}")
+    if not a.export and not fonts.usable(lang):
+        print(f"{lang.name} 글꼴이 없습니다. 먼저 설치하세요: pdf-translator --install-fonts {lang.code}", file=sys.stderr)
+        return 1
 
     doc = extract(str(a.pdf), page_list(a.pages))
     units = make_units(doc)
@@ -84,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     for l in layouts:
         if l.overflow:
             print(f"주의: {l.page.number}쪽에 다 들어가지 않은 글이 있습니다 ({', '.join(l.overflow[:3])})")
+    if fonts.advice(lang):
+        print(f"주의: {fonts.advice(lang)}")
     if failed:
         print(f"주의: 번역하지 못해 원문으로 남긴 문단 {len(failed)}개: {', '.join(failed[:8])}")
     return 0

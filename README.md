@@ -8,6 +8,7 @@
 
 ```bash
 pip install -e .            # 태국어까지 쓰려면 pip install -e ".[thai]"
+pdf-translator --install-fonts ko   # Mac, Linux에서는 처음 한 번. 필요한 글꼴을 받습니다
 export OPENAI_API_KEY=...   # Windows PowerShell: $env:OPENAI_API_KEY="..."
 pdf-translator 논문.pdf --to ko
 ```
@@ -20,6 +21,7 @@ pdf-translator 논문.pdf --to ko
 | `--pages 1-3,7` | 일부 쪽만 |
 | `--model gpt-6-luna` | 번역 모델. 기본값은 `gpt-6.1-terra` |
 | `--effort low` | 모델의 추론 강도. 기본값은 그 모델의 가장 낮은 값 |
+| `--install-fonts ja` | 그 언어에 필요한 공개 글꼴(Noto, Tinos)을 Google Fonts에서 `~/.pdf-translator/fonts`에 받음. `all`은 모든 언어(약 126MB) |
 | `--pseudo` | API 없이 가짜 번역문으로 조판만 시험 |
 | `--export 원문.json` | 번역할 원문을 문단별로 저장 |
 | `--translations 번역.json` | API 대신 직접 만든 번역문 사용 |
@@ -39,16 +41,19 @@ pdf-translator 논문.pdf --to ko
 
 ```bash
 pip install -e ".[dev,thai]"
+pdf-translator --install-fonts all
 pytest
 ```
+
+단위 시험과 별도로, 형식이 다른 논문 14편(arXiv 프리프린트, IEEE, CVPR, ACL, PRB, A&A, SciPost, EuroVis, PLOS ONE, eLife, 수학 논문)으로 사라진 글자, 겹침, 번역되지 않은 본문을 확인했습니다.
 
 ## 알려진 한계
 
 - 스캔한 PDF는 지원하지 않습니다.
 - 21개 언어를 고를 수 있습니다. 전체 논문은 한국어, 일본어, 독일어, 아랍어로 확인했고, 나머지 17개는 논문 한 편의 앞 3쪽을 실제로 번역해 글자와 배치만 확인했습니다. 한국어 밖의 번역 품질은 평가하지 않았습니다.
-- 컴퓨터에 설치된 글꼴을 씁니다. Windows에서만 확인했습니다.
+- 받아 둔 글꼴이 있으면 그것을, 없으면 컴퓨터에 설치된 글꼴을 씁니다. 받은 글꼴만으로 21개 언어를 조판하는 것은 Windows에서 확인했습니다. Mac과 Linux에서는 자동 시험만 돌립니다.
 - 긴 문장 속 수식은 중간에서 줄을 바꾸지 못합니다.
 - 큰 기호가 있는 수식 근처에서는 화면에 보이지 않는 원문 글자가 남아 복사나 검색에 걸릴 수 있습니다.
 - 프로그램 코드, 의사코드(Algorithm), 참고문헌, 저자 정보, 표 안의 예문은 번역하지 않습니다.
-- 수식이 많은 쪽에서는 기호 몇 개가 빠지거나 글자가 조금 겹칠 수 있습니다.
+- 문장마다 큰 수식이 끼어든 쪽(예: IEEE 두 단 논문의 증명 부록)에서는 글자가 겹치거나, 수식과 한 줄에 놓인 짧은 영어가 번역되지 않고 남을 수 있습니다.
 - 자동 검사는 조판과 누락, 숫자, 괄호만 봅니다. 오역은 걸러 내지 못합니다.

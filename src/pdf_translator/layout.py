@@ -362,6 +362,18 @@ class Composer:
                       and x.box[1] <= p.box[1] <= x.box[3]), None)
         shift = table.spot[0] - table.box[0] if table else 0.0
         size = p.size * self.lang.scale
+        if len(p.lines) > 1:               # 칸 안에서 줄이 바뀌는 글은 그 칸의 높이에 맞춘다
+            leading = self.lang.leading[0]
+            while True:
+                rows = shaped.rows(lambda i: room[2] - room[0], size)
+                if size * (ASCENT + DESCENT + (len(rows) - 1) * leading) <= room[3] - room[1] + 1.5 or size < p.size * 0.6:
+                    break
+                size *= 0.97
+            layout.replaced.append(p)
+            for k, row in enumerate(rows):
+                self.put_row(layout, p, row, (room[0] + shift, room[1], room[2] + shift, room[3]), 0.0, 0.0,
+                             room[1] + size * (ASCENT + k * leading), size, "left")
+            return
         row = shaped.rows(lambda i: 1e6, size)[0]
         if p.align == "left":
             room = (p.box[0], room[1], room[2], room[3])

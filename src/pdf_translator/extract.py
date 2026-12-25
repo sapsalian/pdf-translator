@@ -7,6 +7,8 @@ from collections import Counter
 from statistics import median
 
 import pymupdf
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.t1Lib import T1Font
 
 from .model import (Atom, Box, Char, Document, Fixed, Line, Page, Para, Style,
                     contains, mark, overlap, union)
@@ -15,7 +17,7 @@ MATH_FONT = re.compile(
     r"^(CM(MI|SY|EX|BSY|MIB)|MSAM|MSBM|EUFM|EUSM|RSFS|LASY|TX(SY|MI|EX)|NEWTXMI|NTX(MI|SY)|PX(SY|MI|EX)|"
     r"ZPLMMI|RTXMI|TXMIA|TXSY[AB]|TXSYS|TXEXS|LIBERTINEMATH|BBM|DSROM|LMMATH|STIX\w*MATH|\w*MATH)", re.I)
 BIG_SYMBOL = re.compile(r"^(CMEX|TXEX|LMMATHEXT|PXEX|NTXEXX)", re.I)
-ROMAN_CM = re.compile(r"^(CMR|CMBX|LMROMAN|SFRM)\d*", re.I)
+ROMAN_CM = re.compile(r"^(CMR|CMBX|LMROMAN|SFRM|R?TXR|R?TXB)\d*", re.I)
 MONO_FONT = re.compile(r"(MONO|TT\d|CMTT|SFTT|LMMONO|COURIER|INCONSOLATA|CONSOL|NIMBUSMON)", re.I)
 CAPTION = re.compile(r"^(Table|Figure|Fig\.|Algorithm|Listing)\s*[A-Z]?\.?\d+[a-z]?\s*[:.|]\s*\S.{8}", re.I)
 BULLET = re.compile(r"^([•◦▪●○■–∙·*]|\(?[0-9ivx]{1,3}[.)]|\([a-z]\))\s")
@@ -38,6 +40,7 @@ def read_chars(page: pymupdf.Page, links: list[dict], text_is_cm: bool):
     inks = {(round(o[0], 1), round(o[1], 1), c["c"]): tuple(c["bbox"])
             for b in page.get_text("rawdict", flags=flags | pymupdf.TEXT_ACCURATE_BBOXES)["blocks"] for l in b.get("lines", [])
             for s in l["spans"] for c in s["chars"] for o in [c["origin"]]}
+    measured = type1_inks(page)
     for block in page.get_text("rawdict", flags=flags)["blocks"]:
         for line in block.get("lines", []):
             if abs(line["dir"][0] - 1) > 0.01:
@@ -51,8 +54,12 @@ def read_chars(page: pymupdf.Page, links: list[dict], text_is_cm: bool):
                     bold=bool(span["flags"] & 16) or bool(re.search(r"bold|medi(?!um)|-bx", name, re.I)),
                     italic=bool(span["flags"] & 2) or bool(re.search(r"ital|obli", name, re.I)),
                     mono=bool(MONO_FONT.search(name)), color=span["color"])
+                if math and not MATH_FONT.match(name) and re.fullmatch(r"f?f[il]?|(f?f[il]?\s*)+", "".join(ch["c"] for ch in span["chars"]).translate(LIGATURES).strip()):
+                    math = len(line["spans"]) == 1       # 합자만 다른 글꼴에서 빌려 쓴 본문
                 for ch in span["chars"]:
                     c = ch["c"].translate(LIGATURES)
+                    if not c.strip() and BIG_SYMBOL.match(name) and ch["bbox"][2] - ch["bbox"][0] > span["size"] * 0.4:
+                        c = "\ufffd"      # CMEX에서는 큰 여는 괄호의 번호가 빈칸(0x20)과 같다
                     if math and c == " ":
                         continue
                     if len(c) == 1 and ord(c) < 32:      # 큰 괄호 조각은 줄바꿈 같은 제어 문자 번호로 들어 있기도 하다
@@ -64,11 +71,16 @@ def read_chars(page: pymupdf.Page, links: list[dict], text_is_cm: bool):
                     if BIG_SYMBOL.match(name) or (math and c == "√"):      # 큰 괄호·합 기호는 기준점이 글자 위쪽에 있고 글꼴 상자가 지나치게 높다
                         if name.upper().startswith("CMEX") and (not ink or abs(ink[3] - ink[1] - span["size"]) < 0.1):
                             ink = (box[0], y, box[2], y + cmex_depth(ord(ch["c"])) * span["size"])
+                        elif measured and BIG_SYMBOL.match(name):
+                            ink = measured.get((round(x, 1), round(y, 1)), ink)
                         if ink:
                             box = (box[0], ink[1], box[2], ink[3])
                         y = (box[1] + box[3]) / 2 + span["size"] * 0.25
+                    elif math and box[3] - box[1] > span["size"] * 2:      # 글꼴 상자만 높고 글자는 보통 크기인 수식 글꼴
+                        box = (box[0], y - span["size"] * 0.95, box[2], y + span["size"] * 0.35)
                     run.append(Char(c, box, x, y, span["size"], name, style, math, ink, mark(*ch["origin"])))
             if any(ch.c.strip() for ch in run):
+                italic_symbols(run)
                 runs.append(run)
     targets: dict[str, int] = {}
     spans = [(run, run_box(run)) for run in runs] if links else []
@@ -83,6 +95,52 @@ def read_chars(page: pymupdf.Page, links: list[dict], text_is_cm: bool):
                 if contains(r, ch.box, 0):
                     ch.style = Style(**{**ch.style.__dict__, "link": (page.number + 1) * 10000 + i})      # 쪽을 넘는 문단에서도 겹치지 않는 번호
     return runs, rotated
+
+
+def italic_symbols(run: list[Char]) -> None:
+    """수식 글꼴 대신 본문의 기울임꼴로 쓴 변수(b₈, f(x))를 수식으로 본다. 기울여 쓴 낱말이나 문장 속 글자는 건드리지 않는다."""
+    solid = [c for c in run if c.c.strip()]
+    for c, after in zip(solid, solid[1:]):          # 변수 위에 따로 찍은 막대·물결
+        if c.c == "\u0338":        # ≠는 사선과 등호를 겹쳐 찍은 것이다
+            c.math = after.math = True
+        if c.c in "¯˜ˆ˙ˇ´`¨" and after.math and after.box[0] < c.box[2] - c.size * 0.1:
+            c.math = True
+    around = [None] + solid + [None]
+    for before, c, after in zip(around, solid, around[2:]):
+        if c.math or not c.style.italic or not c.c.isalpha() or len(c.c) > 1:
+            continue
+        if any(n and n.c.isalpha() and not n.math and n.size > c.size * 0.82 for n in (before, after)):
+            continue
+        script = after and after.size < c.size * 0.82 and after.box[0] - c.box[2] < c.size * 0.25
+        if len(solid) == 1 or script or any(n and (n.math or n.c in "=+-−×<>≤≥∈|/·∼≈") for n in (before, after)) or after and after.c == "(":
+            c.math = True
+
+
+def type1_inks(page: pymupdf.Page) -> dict:
+    """PostScript 원본 형식의 큰 기호 글꼴은 글자 높이가 재어지지 않는다. 글꼴의 윤곽에서 직접 재어 기준점별로 돌려준다."""
+    heights = {}
+    for xref, ext, _, name, *_ in page.get_fonts():
+        if ext in ("pfa", "pfb") and BIG_SYMBOL.match(font_name(name)):
+            try:
+                font = T1Font.__new__(T1Font)
+                font.data, font.encoding = page.parent.extract_font(xref)[3], "ascii"
+                shapes, tall = font.getGlyphSet(), {}
+                for gid, glyph in enumerate(font["CharStrings"]):
+                    pen = BoundsPen(shapes)
+                    shapes[glyph].draw(pen)
+                    if pen.bounds:
+                        tall[gid] = pen.bounds[3] / 1000, pen.bounds[1] / 1000
+                heights[font_name(name)] = tall
+            except Exception:          # 깨진 글꼴이면 어림값을 그대로 쓴다
+                continue
+    inks = {}
+    for span in page.get_texttrace() if heights else []:
+        tall = heights.get(font_name(span["font"]), {})
+        for _, gid, (x, y), box in span["chars"]:
+            if gid in tall:
+                up, down = tall[gid]
+                inks[round(x, 1), round(y, 1)] = (box[0], y - up * span["size"], box[2], y - down * span["size"])
+    return inks
 
 
 def cmex_depth(code: int) -> float:
@@ -140,7 +198,37 @@ def beside_another_column(boxes, base, left: int, right: int, size: float) -> bo
     return len(rows) >= 2 and len(crossing) < 2
 
 
-def merge_runs(runs: list[list[Char]]) -> list[Line]:
+def column_gap(runs: list[list[Char]], width: float, known: list = ()) -> Box | None:
+    """두 단 사이의 빈 띠와, 두 단으로 짠 글이 놓인 높이. 띠가 낱말 간격만큼 좁아도 좌우 글이 한 줄로 붙지 않게 한다."""
+    wide = [b for b in map(run_box, runs) if b[2] - b[0] > width * 0.15]
+    starts = Counter(round(b[0]) for b in wide if width * 0.35 < b[0] < width * 0.7)
+    if not starts:
+        return usual_gap(runs, known)
+    x = starts.most_common(1)[0][0]
+    right = [b for b in wide if abs(b[0] - x) < 1.6]
+    left = [b for b in wide if b[2] < x - 4]
+    if len(right) < 6 or len(left) < 6:
+        return usual_gap(runs, known)
+    edge = max(b[2] for b in left)
+    top, bottom = min(b[1] for b in left + right), max(b[3] for b in left + right)
+    across = [b for b in wide if b[0] < edge - 2 and b[2] > x + 2 and top < b[1] < bottom]
+    return (edge, top, min(x, edge + 6), bottom) if len(across) < min(len(left), len(right)) else None
+
+
+def usual_gap(runs: list[list[Char]], known: list) -> Box | None:
+    """수식으로 잘게 끊겨 단을 알아보기 어려운 쪽에는 앞쪽들의 단 사이 띠를 쓴다."""
+    if len(known) < 2:
+        return None
+    edge, x = Counter((round(g[0]), round(g[2])) for g in known).most_common(1)[0][0]
+    boxes = [run_box(r) for r in runs]
+    flush = [b for b in boxes if abs(b[2] - edge) < 2 or abs(b[0] - x) < 8 and b[0] > edge + 4]
+    across = [b for b in boxes if b[0] < edge - 4 and b[2] > x + 4]
+    if len(flush) < 6 or len(across) > 2:
+        return None
+    return (edge, min(b[1] for b in flush), x, max(b[3] for b in flush))
+
+
+def merge_runs(runs: list[list[Char]], gutter: Box | None = None) -> list[Line]:
     """같은 기준선에 나란히 놓인 조각과 위·아래첨자, 분수 조각을 한 줄로 합친다."""
     boxes = [run_box(r) for r in runs]
     parent = list(range(len(runs)))
@@ -162,6 +250,9 @@ def merge_runs(runs: list[list[Char]]) -> list[Line]:
             a, b = boxes[i], boxes[j]
             if a[1] > b[3] + 12 or b[1] > a[3] + 12 or a[0] > b[2] + 40 or b[0] > a[2] + 40:
                 continue
+            if gutter and min(a[2], b[2]) < gutter[0] + 2 and max(a[0], b[0]) > gutter[2] - 2 and gutter[1] - 2 < min(a[1], b[1]) \
+                    and max(a[3], b[3]) < gutter[3] + 2:
+                continue
             size = max(main[i], main[j])
             gap = max(a[0], b[0]) - min(a[2], b[2])
             if gap > size * (2.2 if mathy[i] or mathy[j] else 1.6):
@@ -170,6 +261,9 @@ def merge_runs(runs: list[list[Char]]) -> list[Line]:
             same = abs(base[i] - base[j]) < size * 0.18 and gap > -size * 0.5
             attached = tall > 0.45 and (mathy[i] or mathy[j] or min(main[i], main[j]) < size * 0.85) \
                 and abs(base[i] - base[j]) < size * 0.95
+            above = min(main[i], main[j]) < size * 0.75 and gap < 0 and tall > 0.15 and abs(base[i] - base[j]) < size * 0.95 \
+                and not (prose[i] if main[i] < main[j] else prose[j])
+            attached = attached or above        # 관계 기호 위에 얹은 작은 글자
             code = runs[i][0].style.mono != runs[j][0].style.mono and gap < size and abs(base[i] - base[j]) < size * 0.05
             if gap > size * 0.6 and prose[i] and prose[j] and abs(main[i] - main[j]) > 0.8 and not code:
                 continue                    # 본문 옆 단에 놓인 각주
@@ -211,9 +305,16 @@ def merge_runs(runs: list[list[Char]]) -> list[Line]:
 
 # ---------------------------------------------------------------- 고정 영역
 
+def drawings(page: pymupdf.Page) -> list[dict]:
+    """점이 수만 개인 그래프도 있어, 쪽마다 한 번만 읽는다."""
+    if not hasattr(page, "drawn"):
+        page.drawn = page.get_drawings()
+    return page.drawn
+
+
 def horizontal_rules(page: pymupdf.Page) -> list[Box]:
     rules = []
-    for d in page.get_drawings():
+    for d in drawings(page):
         for item in d["items"]:
             if item[0] == "l":
                 p, q = item[1], item[2]
@@ -224,7 +325,72 @@ def horizontal_rules(page: pymupdf.Page) -> list[Box]:
                 continue
             if r[3] - r[1] < 1.6 and r[2] - r[0] > 40:
                 rules.append(r)
-    return sorted(rules, key=lambda r: r[1])
+    # 칸마다 끊어 그린 선은 한 줄로 잇는다.
+    joined: list[Box] = []
+    for r in sorted(rules, key=lambda r: (round(r[1]), r[0])):
+        if joined and abs(joined[-1][1] - r[1]) < 0.6 and -1 < r[0] - joined[-1][2] < 1.5:
+            joined[-1] = union([joined[-1], r])
+        else:
+            joined.append(r)
+    return sorted(joined, key=lambda r: r[1])
+
+
+def page_borders(doc: pymupdf.Document) -> set[tuple]:
+    """여러 쪽의 같은 자리에 되풀이되는 가로선(머리글·바닥글의 줄). 표의 줄이 아니다."""
+    seen = Counter()
+    for page in doc:
+        h = page.rect.height
+        seen.update({tuple(round(v) for v in r) for r in horizontal_rules(page) if r[1] < h * 0.12 or r[1] > h * 0.88})
+    return {r for r, n in seen.items() if n >= max(3, len(doc) * 0.45)}      # 쪽 맨 위에 놓인 표의 윗줄도 자리가 겹치곤 한다
+
+
+def bar_images(page: pymupdf.Page) -> list[Box]:
+    """Ghostscript를 거친 PDF는 분수 막대를 선이 아니라 1픽셀짜리 그림으로 담는다."""
+    boxes = [tuple(i["bbox"]) for i in page.get_image_info()]
+    bars = [b for b in boxes if b[3] - b[1] < 1.6 and 1.5 < b[2] - b[0] < 150]
+    return [b for b in bars if not any(contains(o, b, 0) for o in boxes if o[3] - o[1] > 5)]
+
+
+def short_rules(page: pymupdf.Page) -> list[Box]:
+    """분수 막대나 밑줄처럼 짧은 가로선."""
+    return bar_images(page) + [tuple(d["rect"]) for d in drawings(page) if d["rect"].height < 1.6 and 1.5 < d["rect"].width < 150]
+
+
+def with_rules(box: Box, rules: list[Box]) -> Box:
+    """수식 글자 바로 위아래에 붙은 막대까지 넓힌 영역. 막대가 수식을 따라 옮겨지게 한다."""
+    near = [r for r in rules if r[0] > box[0] - 1.5 and r[2] < box[2] + 1.5 and r[3] > box[1] - 3 and r[1] < box[3] + 3]
+    return union([box] + near)
+
+
+def is_plot(page: pymupdf.Page, box: Box) -> bool:
+    """꺾은선이나 곡선, 점이 들어 있으면 위아래 축을 표의 가로선으로 잘못 본 그래프다."""
+    dots = 0
+    for d in drawings(page):
+        if contains(box, tuple(d["rect"]), 3) and d["rect"].width < 8 and len(d["items"]) >= 4 and all(i[0] == "c" for i in d["items"]):
+            dots += 1
+            if dots >= 3:
+                return True
+        if contains(box, tuple(d["rect"]), 3) and d["rect"].height > 3 and d["rect"].width > 15:
+            slanted = sum(i[0] == "c" or i[0] == "l" and abs(i[1].x - i[2].x) > 0.3 and abs(i[1].y - i[2].y) > 0.3 for i in d["items"])
+            if slanted >= 8:
+                return True
+    return False
+
+
+def grid_tables(page: pymupdf.Page, lines: list[Line], tables: list[Box]) -> list[Box]:
+    """가로선과 세로선만으로 이루어진 표."""
+    marks = [d for d in drawings(page) if d["rect"].width > 5 or d["rect"].height > 5]
+    out = []
+    for r in page.cluster_drawings(drawings=marks, x_tolerance=3, y_tolerance=3):
+        box = tuple(r)
+        inside = [d for d in marks if contains(box, tuple(d["rect"]), 0.5)]
+        if any(i[0] == "c" for d in drawings(page) if contains(box, tuple(d["rect"]), 0) for i in d["items"]):
+            continue                        # 점을 찍은 격자는 그래프다
+        tall, flat = [d for d in inside if d["rect"].width < 1.6], [d for d in inside if d["rect"].height < 1.6]
+        if len(tall) >= 2 and flat and len(tall) + len(flat) == len(inside) and not any(contains(t, box, 4) for t in tables) \
+                and sum(contains(box, l.box, 2) for l in lines) >= 3:
+            out.append(box)
+    return out
 
 
 def find_tables(rules: list[Box], lines: list[Line], body: float) -> list[Box]:
@@ -236,12 +402,19 @@ def find_tables(rules: list[Box], lines: list[Line], body: float) -> list[Box]:
         group = [i]
         for j in range(i + 1, len(rules)):
             r, last = rules[j], rules[group[-1]]
-            if abs(r[0] - top[0]) > 4 or abs(r[2] - top[2]) > 4:
+            sides = (abs(r[0] - top[0]) <= 4) + (abs(r[2] - top[2]) <= 4)
+            if not sides or sides == 1 and not 0.85 < (r[2] - r[0]) / (top[2] - top[0]) < 1:      # 첫 칸이나 끝 칸에만 줄이 없는 표도 있다
                 continue
             between = [l for l in lines if last[1] < l.y < r[3] and overlap(l.box[0], l.box[2], top[0], top[2]) > 0]
             wide = [l for l in between if l.box[2] - l.box[0] > 0.93 * (top[2] - top[0]) and len(l.text) > 60
                     and max_gap(l) < body * 1.2]
-            if len(wide) >= 3 or CAPTION.match(next((l.text for l in between), "")):
+            prose = [l for l in between if l.box[2] - l.box[0] > 0.55 * (top[2] - top[0]) and len(l.text) > 60 and max_gap(l) < body * 1.2]
+            # 본문 옆에 나란히 놓인 글이 있으면 '항목 | 설명' 꼴의 표다.
+            aside = any(max_gap(l) > body * 1.2 or l.box[2] < p.box[0] or l.box[0] > p.box[2] for l in between for p in prose if abs(l.y - p.y) < 2)
+            # 한 문단이 고른 줄 간격으로 이어지면 줄 사이에 낀 글상자다.
+            block = len(prose) >= 3 and len(prose) >= 0.75 * len(between) and all(
+                abs(a.box[0] - b.box[0]) < 2 and b.y - a.y < body * 1.7 for a, b in zip(prose, prose[1:]))
+            if len(wide) >= 3 or block and not aside or len(prose) >= 8 and len(prose) > 0.5 * len(between) and not aside or CAPTION.match(next((l.text for l in between), "")):
                 break
             group.append(j)
         if len(group) >= 2:
@@ -300,16 +473,19 @@ def merge_boxes(boxes: list[Box], pad: float = 2) -> list[Box]:
     return boxes
 
 
-def find_figures(page: pymupdf.Page, lines: list[Line], tables: list[Box], body: float, runs: list) -> list[Box]:
+def find_figures(page: pymupdf.Page, lines: list[Line], tables: list[Box], body: float, runs: list, rotated: list[Box] = (), gutter: Box | None = None) -> list[Box]:
     # 그림 옆에 본문이 나란히 있으면 줄로 합치는 과정에서 섞이므로, 짧은 글자는 합치기 전 조각으로 본다.
     bits = [(run_box(r), "".join(c.c for c in r).strip()) for r in runs]
+    # 눈금 숫자는 글꼴 상자가 지나치게 높은 수식 글꼴로 쓰기도 하므로, 기준선과 글자 크기로 자리를 잡는다.
+    small = [((b[0], min(c.y - c.size * 0.8 for c in r), b[2], max(c.y + c.size * 0.2 for c in r)), t) for r, (b, t) in zip(runs, bits)]
+    turned = [(b, "") for b in rotated]
     area = page.rect.width * page.rect.height
     found = []
     for info in page.get_image_info():
         r = pymupdf.Rect(info["bbox"]) & page.rect
         if r.width > 25 and r.height > 25:
             found.append(tuple(r))
-    for r in page.cluster_drawings(x_tolerance=8, y_tolerance=8):
+    for r in page.cluster_drawings(drawings=drawings(page), x_tolerance=8, y_tolerance=8):
         r = r & page.rect
         if r.width < 40 or r.height < 25 or r.width * r.height < area * 0.004:
             continue
@@ -324,15 +500,62 @@ def find_figures(page: pymupdf.Page, lines: list[Line], tables: list[Box], body:
     found = merge_boxes(found + sparse_figures(page, lines, found + tables, bits), 6)
     edge = min((l.box[0] for l in lines), default=0)
     # 축 이름처럼 그림에 바짝 붙은 짧은 글자까지 그림으로 본다.
+    def same_side(b: Box, f: Box) -> bool:
+        return not gutter or not (f[2] < gutter[2] + 2 and b[0] > gutter[0] - 2 or f[0] > gutter[0] - 2 and b[2] < gutter[2] + 2)
+
+    # 잘려서 안 보이는 부분 때문에 옆 단으로 조금 넘어온 그림은 단의 경계까지로 줄인다.
+    found = [keep_to_column(f, lines, body, gutter) for f in found]
+    if gutter:
+        found = [(f[0], f[1], gutter[0] + 2, f[3]) if f[0] < gutter[0] - 40 and 2 < f[2] - gutter[0] < 20 else
+                 (gutter[2] - 2, f[1], f[2], f[3]) if f[2] > gutter[2] + 40 and 2 < gutter[2] - f[0] < 20 else f for f in found]
+    core = list(found)
     for _ in range(3):
         for i, f in enumerate(found):
             near = [l.box for l in lines if len(l.text) < 45 and not CAPTION.match(l.text)
-                    and not contains(f, l.box, 0) and (l.size < body * 0.98 or l.box[0] > edge + body * 3)
+                    and not contains(f, l.box, 0) and same_side(l.box, f) and (l.size < body * 0.98 or l.box[0] > edge + body * 3)
                     and overlap(f[0] - 14, f[2] + 14, l.box[0], l.box[2]) > 0.6 * (l.box[2] - l.box[0])
                     and overlap(f[1] - 12, f[3] + 9, l.box[1], l.box[3]) > 0.5 * (l.box[3] - l.box[1])]
             if near:
                 found[i] = union([f] + near)
+            found[i] = union([found[i]] + [b for b, t in small + turned if is_label(b, t, core[i]) and same_side(b, core[i])])
     return merge_boxes(found, 1)
+
+
+def keep_to_column(box: Box, lines: list[Line], body: float, gutter: Box | None) -> Box:
+    """잘려서 안 보이는 선이나 흰 배경판 때문에 옆 단의 본문까지 덮은 영역은 단의 경계에서 자른다."""
+    if not gutter or not box[0] < gutter[0] - 10 < gutter[2] + 10 < box[2]:
+        return box
+    prose = [l.box for l in lines if abs(l.size - body) < 0.7 and len(l.text) > 30 and l.box[3] - l.box[1] < body * 2
+             and overlap(box[1], box[3], l.box[1], l.box[3]) > 0.5 * (l.box[3] - l.box[1])]
+    left, right = [b for b in prose if b[2] < gutter[2]], [b for b in prose if b[0] > gutter[0]]
+    if len(right) >= 2 and len(left) < 2:
+        return box[0], box[1], gutter[0], box[3]
+    if len(left) >= 2 and len(right) < 2:
+        return gutter[2], box[1], box[2], box[3]
+    return box
+
+
+def over_columns(box: Box, lines: list[Line], body: float, gutter: Box | None) -> bool:
+    """두 단의 본문을 한꺼번에 덮은 영역. 잘려서 안 보이는 가로선이 만든 가짜 표다."""
+    if not gutter or not box[0] < gutter[0] - 10 < gutter[2] + 10 < box[2]:
+        return False
+    first, last = min(l.box[0] for l in lines), max(l.box[2] for l in lines)
+    if box[0] < first + body and box[2] > last - body:      # 단의 바깥 가장자리에 맞춰 놓였으면 진짜 전체 폭 표다
+        return False
+    full = [l.box for l in lines if abs(l.size - body) < 0.7 and overlap(box[1], box[3], l.box[1], l.box[3]) > 0.5 * (l.box[3] - l.box[1])]
+    return sum(b[2] < gutter[2] and b[2] - b[0] > 0.9 * (gutter[0] - first) for b in full) >= 2 and \
+        sum(b[0] > gutter[0] and b[2] - b[0] > 0.9 * (last - gutter[2]) for b in full) >= 2
+
+
+def is_label(box: Box, text: str, figure: Box) -> bool:
+    """그래프 둘레의 눈금 숫자, 축 이름, 범례 값."""
+    if re.fullmatch(r"\(?[a-z]\)", text) and box[0] < figure[2] and box[2] > figure[0] - 24 and box[1] < figure[3] + 20 and box[3] > figure[1] - 20:
+        return True
+    if contains(figure, box, 0) or len(text) > 8 or re.search(r"[^\W\d_]{3}", text) or re.fullmatch(r"\(\d+(\.\d+)?\)", text):
+        return False
+    aside = max(figure[0] - box[2], box[0] - figure[2])
+    apart = max(figure[1] - box[3], box[1] - figure[3])
+    return aside < 24 and apart < 1 and box[3] - box[1] < 60 or aside < 0 and apart < 10
 
 
 def above_captions(figure: Box, lines: list[Line]) -> list[Box]:
@@ -358,7 +581,7 @@ def sparse_figures(page: pymupdf.Page, lines: list[Line], known: list[Box], bits
     captions = [l for l in lines if re.match(r"^(Figure|Fig\.)\s*\d+", l.text)]
     if not captions:
         return []
-    marks = [tuple(d["rect"]) for d in page.get_drawings() if d["rect"].height > 4 or d["rect"].width < page.rect.width * 0.3]
+    marks = [tuple(d["rect"]) for d in drawings(page) if d["rect"].height > 4 or d["rect"].width < page.rect.width * 0.3]
     marks = [m for m in marks if m[3] - m[1] < page.rect.height * 0.7 and not any(contains(k, m, 4) for k in known)]
     out = []
     for c in captions:
@@ -396,6 +619,24 @@ def find_gutter(items: list[Box], width: float) -> float | None:
     return best
 
 
+def side_note(lines: list[Line], width: float) -> list[Line]:
+    """본문 옆 좁은 단에 작은 글자로 적은 글(연구비, 인용 정보 등). 본문 줄과 번갈아 읽히지 않게 따로 떼어 낸다."""
+    best: list[Line] = []
+    for left in (True, False):
+        for step in range(20, 41, 2):
+            x = width * (step if left else 100 - step) / 100
+            note = [l for l in lines if (l.box[2] <= x if left else l.box[0] >= x)]
+            if len(note) < max(3, len(best) + 1):
+                continue
+            top, bottom = min(l.box[1] for l in note), max(l.box[3] for l in note)
+            level = [l for l in lines if overlap(l.box[1], l.box[3], top, bottom) > 1 and not any(l is n for n in note)]
+            beside = [l for l in level if (l.box[0] >= x if left else l.box[2] <= x)]
+            if len(beside) >= 3 and len(beside) == len(level) and max(l.size for l in note) < median(l.size for l in beside) - 0.8 and \
+                    median(l.box[2] - l.box[0] for l in note) > width * 0.1 and median(l.box[2] - l.box[0] for l in beside) > width * 0.35:
+                best = note
+    return best
+
+
 def reading_order(items: list, width: float) -> list[tuple[int, object]]:
     """(단 번호, 요소) 목록. 전체 폭 요소는 위아래를 가르는 경계가 된다.
 
@@ -403,18 +644,21 @@ def reading_order(items: list, width: float) -> list[tuple[int, object]]:
     """
     gutter = find_gutter([i.box for i in items if isinstance(i, Line)], width)
     if gutter is None:
-        return [(0, i) for i in sorted(items, key=lambda i: (i.box[1] + i.box[3]) / 2)]
+        note = side_note([i for i in items if isinstance(i, Line)], width)
+        key = lambda i: (i.box[1] + i.box[3]) / 2
+        return [(1, i) for i in sorted(note, key=key)] + [(0, i) for i in sorted((i for i in items if not any(i is n for n in note)), key=key)]
     crossing = sorted((i for i in items if i.box[0] < gutter - 6 and i.box[2] > gutter + 6), key=lambda i: i.box[1])
     rest = [i for i in items if i not in crossing]
-    out, top = [], -1.0
+    out = []
     for wall in crossing + [None]:
         limit = wall.box[1] if wall else float("inf")
-        band = [i for i in rest if top <= (i.box[1] + i.box[3]) / 2 < limit]
+        # 벽과 나란히 놓인 것은 벽 다음 띠에서 읽는다. 어느 띠에도 들지 못해 사라지는 것이 없어야 한다.
+        band = [i for i in rest if (i.box[1] + i.box[3]) / 2 < limit]
+        rest = [i for i in rest if (i.box[1] + i.box[3]) / 2 >= limit]
         for col, side in ((1, lambda b: b[2] <= gutter + 6), (2, lambda b: b[2] > gutter + 6)):
             out += [(col, i) for i in sorted((i for i in band if side(i.box)), key=lambda i: (i.box[1] + i.box[3]) / 2)]
         if wall:
             out.append((0, wall))
-            top = (wall.box[1] + wall.box[3]) / 2
     return out
 
 
@@ -423,18 +667,24 @@ def reading_order(items: list, width: float) -> list[tuple[int, object]]:
 FUNCTIONS = {"exp", "log", "max", "min", "arg", "argmax", "argmin", "softmax", "sin", "cos", "tanh", "det", "var", "ref", "SFT", "DPO"}
 
 
+TAG = re.compile(r"[.,;]?\s*\(\d+(\.\d+)?[a-z]?\)")
+
+
 def is_equation(line: Line, col: Box, body: float, numbered: bool = False) -> bool:
     solid = [c for c in line.chars if c.c.strip()]
     if not solid:
         return False
     math = sum(c.math for c in solid) / len(solid)
-    if re.fullmatch(r"\(\d+(\.\d+)?[a-z]?\)", line.text.strip()) and line.box[0] > (col[0] + col[2]) / 2:
+    if TAG.fullmatch(line.text.strip()) and (numbered or line.box[0] > (col[0] + col[2]) / 2):
         return True
     words = [w for w in re.findall(r"[A-Za-z]{3,}", "".join(c.c if not c.math else " " for c in line.chars))
              if w not in FUNCTIONS and w not in ("where", "and", "for")]
     numbered = numbered or bool(re.search(r"\(\d+(\.\d+)?[a-z]?\)$", line.text.strip()))
     offset = line.box[0] - col[0] > body * 1.5
+    if offset and not words and sum(c.math for c in solid) >= 3 and math > 0.2:      # 괄호·숫자를 본문 글꼴로 쓴 수식
+        return True
     return (math > 0.45 and len(words) <= 2 and (offset or numbered)) or \
+           (numbered and not words and math > 0.2) or \
            (numbered and offset and (math > 0.2 or "=" in line.text) and len(words) <= 5)
 
 
@@ -477,6 +727,9 @@ def splits(prev: Line, line: Line, col: Box, leading: float, size0: float) -> bo
     if ended and line.size * 0.7 < dx < line.size * 4 and abs(prev.box[0] - col[0]) < 2:
         return True
     a, b = base_style([prev]), base_style([line])
+    if a.bold and line.chars[0].style.bold and not ended and not HEADING_NO.match(prev.text) and \
+            line.y - prev.y < leading * 1.15 and abs(prev.size - line.size) < 0.3 and abs(dx) < 2:
+        return False          # 두 줄에 걸친 문단 첫머리 제목
     if (a.bold, a.italic) != (b.bold, b.italic) and short and (HEADING_NO.match(prev.text) or a.bold):
         return True
     return False
@@ -652,10 +905,10 @@ def extract(path: str, pages: list[int] | None = None) -> Document:
     out: list[Page] = []
     leadings: list[float] = []
     in_refs = False
-    furniture = repeated_furniture(doc)
+    furniture, known, borders = repeated_furniture(doc), [], page_borders(doc)
     for number, page in enumerate(doc, 1):
         wanted = pages is None or number in pages
-        result, in_refs = extract_page(page, number, body, cm, words, in_refs, furniture, leadings)
+        result, in_refs = extract_page(page, number, body, cm, words, in_refs, furniture, leadings, known, borders)
         if wanted:
             out.append(result)
     link_paragraphs(out, body)
@@ -669,15 +922,19 @@ def repeated_furniture(doc) -> set[str]:
         h = page.rect.height
         for b in page.get_text("blocks"):
             if b[6] == 0 and (b[3] < h * 0.09 or b[1] > h * 0.91):
-                seen[re.sub(r"\d+", "#", b[4].strip())] += 1
+                text = re.sub(r"\d+", "#", b[4].strip())
+                seen.update({text} | {t.strip() for t in text.split("\n") if len(t.strip()) > 3})
     return {t for t, n in seen.items() if n >= max(2, len(doc) * 0.3)}
 
 
-def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
+def extract_page(page, number, body, cm, words, in_refs, furniture, leadings, known, borders=frozenset()):
     width, height = page.rect.width, page.rect.height
     links = page.get_links()
     runs, rotated = read_chars(page, links, cm)
-    lines = merge_runs(runs)
+    gutter = column_gap(runs, width, known)
+    if gutter:
+        known.append(gutter)
+    lines = merge_runs(runs, gutter)
     fixed = [Fixed(number, "furniture", r) for r in rotated]
     keep = []
     for l in lines:
@@ -687,15 +944,17 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
         else:
             keep.append(l)
     lines = keep
-    tables = find_tables(horizontal_rules(page), lines, body)
-    figures = find_figures(page, lines, tables, body, runs)
+    rules = [r for r in horizontal_rules(page) if tuple(round(v) for v in r) not in borders]
+    tables = [t for t in find_tables(rules, lines, body) if not is_plot(page, t) and not over_columns(t, lines, body, gutter)]
+    tables = merge_boxes([keep_to_column(t, lines, body, gutter) for t in tables] + grid_tables(page, lines, tables))
+    figures = find_figures(page, lines, tables, body, runs, rotated, gutter)
     fixed += [Fixed(number, "table", t) for t in tables] + [Fixed(number, "figure", f) for f in figures]
     # 표·그림 안의 글자를 빼고 줄을 다시 짜서, 바로 옆 본문 줄에 섞여 들어가지 않게 한다.
     cells = [c for t in tables for c in read_cells(t, [r for r in runs if contains(t, run_box(r), 1)])]
     if tables or figures:
         runs = [r for r in runs if not any(contains(s, run_box(r), 1) for s in tables + figures)]
         taken = [f.box for f in fixed if f.kind == "furniture"]
-        lines = [l for l in merge_runs(runs) if not any(contains(t, l.box, 0.5) for t in taken)]
+        lines = [l for l in merge_runs(runs, gutter) if not any(contains(t, l.box, 0.5) for t in taken)]
     captions = caption_lines(lines, body)
     solid = tables + figures + [union(l.box for l in c) for c in captions]
     captioned = {id(l) for c in captions for l in c}
@@ -725,14 +984,18 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
 
     # 줄 → 문단·수식 덩어리
     groups: list[tuple[int, str, list]] = []
-    tags = [l for l in lines if re.fullmatch(r"\(\d+(\.\d+)?[a-z]?\)", l.text.strip())]      # 홀로 떨어진 수식 번호
+    tags = [l for l in lines if TAG.fullmatch(l.text.strip())]      # 홀로 떨어진 수식 번호
     for col, item in ordered:
         if isinstance(item, Fixed):
-            groups.append((col, "fixed", [item]))
+            # 문단 옆에 놓인 그림은 그 문단을 끊지 않는다.
+            beside_text = groups and groups[-1][:2] == (col, "text") and overlap(item.box[0], item.box[2], groups[-1][2][-1].box[0], groups[-1][2][-1].box[2]) <= 0 \
+                and item.box[1] < groups[-1][2][-1].box[3]
+            groups.insert(len(groups) - 1 if beside_text else len(groups), (col, "fixed", [item]))
             continue
         cbox = columns[col]
-        if is_equation(item, cbox, body, any(q is not item and q.box[0] > item.box[2] and
-                                             overlap(q.box[1], q.box[3], item.box[1], item.box[3]) > 0 for q in tags)):
+        alone = item in tags
+        if is_equation(item, cbox, body, any(q is not item and (q.box[0] > item.box[2] or q.box[2] < item.box[0]) and (not alone or mostly_math(q)) and
+                                             overlap(q.box[1], q.box[3], item.box[1], item.box[3]) > 0 for q in (lines if alone else tags))):
             if groups and groups[-1][1] == "eq" and groups[-1][0] == col and item.box[1] - groups[-1][2][-1].box[3] < leading * 0.9:
                 groups[-1][2].append(item)
             else:
@@ -755,6 +1018,7 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
     grid = grid_items(groups)
     groups += [(0, "text", c) for c in beside]
     paras, flow, frames = [], [], []
+    bars = short_rules(page)
     seen_abstract = number > 1
     largest = max((m.size for _, what, ms in groups if what == "text" for m in ms if m.box[1] < height * 0.35 and len(m.text) > 8), default=0)
     last_frame: float | None = None
@@ -765,6 +1029,7 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
             continue
         box = union(m.box for m in members)
         if what == "eq":
+            box = with_rules(box, bars)
             item = Fixed(number, "equation", box, movable=True, marks=frozenset(c.origin for m in members for c in m.chars))
             fixed.append(item)
         else:
@@ -783,6 +1048,8 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
             in_flow = kind in ("body", "list", "heading")
             set_alignment(item, cbox if in_flow or len(members) == 1 else box, solid)
             to_markup(item, words)
+            item.rules = [r for r in bars if any(r[0] > l.box[0] - 1 and r[2] < l.box[2] + 1 and l.y < r[1] < l.y + l.size * 0.45 for l in members)]
+            item.atoms = {k: Atom(a.page, with_rules(a.box, bars), a.y, a.text, a.marks) for k, a in item.atoms.items()}
             paras.append(item)
         if what == "eq" or item.kind in ("body", "list", "heading"):
             # 표를 피해 흐르는 문단은 중간에 폭이 바뀌므로 줄 단위로 틀을 만든다.
@@ -791,7 +1058,7 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
             for k, (part, right) in enumerate(parts):
                 left = min(cbox[0], part[0])
                 if last_frame is not None and abs(last_frame - left) < 6 and \
-                        abs(frames[-1][2] - right) < 8 and part[1] >= frames[-1][3] - leading:
+                        abs(frames[-1][2] - right) < 8 and part[1] >= frames[-1][1]:
                     gap = max(0.0, part[1] - frames[-1][3])
                     frames[-1] = (min(frames[-1][0], left), frames[-1][1], max(frames[-1][2], right), max(frames[-1][3], part[3]))
                 else:
@@ -811,22 +1078,45 @@ def extract_page(page, number, body, cm, words, in_refs, furniture, leadings):
     return Page(number, width, height, paras, fixed, frames, flow, links), in_refs
 
 
-def read_cells(table: Box, runs: list[list[Char]]) -> list[tuple[Line, Box, str]]:
-    """표를 칸으로 나눈다. (칸, 쓸 수 있는 자리, 정렬)을 돌려준다. 숫자만 든 칸은 옮길 것이 없다."""
+def read_cells(table: Box, runs: list[list[Char]]) -> list[tuple[list[Line], Box, str]]:
+    """표를 칸으로 나눈다. (칸의 줄들, 쓸 수 있는 자리, 정렬)을 돌려준다. 숫자만 든 칸은 옮길 것이 없다."""
     cells: list[Line] = []
-    for line in merge_runs(runs):
+    rows = merge_runs(runs)
+    prose = [l.box for l in rows if len(l.text) > 50 and max_gap(l) < l.size * 0.75]
+    for b in prose:
+        for first in [l for l in rows if abs(l.box[0] - b[0]) < 1 and l.box[2] < b[2] - 4 and abs(l.box[1] - b[1]) < l.size * 6]:
+            level = sorted((l for l in rows if abs(l.y - first.y) < 1 and first.box[0] <= l.box[0] and l.box[2] < b[2] + 4), key=lambda l: l.box[0])
+            if len(level) > 1 and abs(level[-1].box[2] - b[2]) < 4 and all(q.box[0] - p.box[2] < first.size * 3 for p, q in zip(level, level[1:])):
+                rows = [l for l in rows if not any(l is q for q in level)] + [make_line([l.chars for l in level])]
+    for line in rows:
         part: list[Char] = []
+        # 양쪽 맞춤으로 낱말 사이가 벌어진 줄은 위아래 줄과 좌우 끝이 같다. 이런 줄은 낱말마다 쪼개지 않는다.
+        solid = [c for c in line.chars if c.c.strip()]
+        spread = next((b for b in prose if abs(b[2] - line.box[2]) < 4 and any(abs(c.box[0] - b[0]) < 1 for c in solid)
+                       and abs(b[1] - line.box[1]) < line.size * 6), None)
         for c in line.chars:
             solid = [q for q in part if q.c.strip()]
-            if solid and c.c.strip() and c.box[0] - solid[-1].box[2] > line.size * 0.75:
+            if solid and c.c.strip() and c.box[0] - solid[-1].box[2] > line.size * 0.75 and not (spread and solid[0].box[0] > spread[0] - 1):
                 cells.append(cell_line(part))
                 part = []
             part.append(c)
         if any(c.c.strip() for c in part):
             cells.append(cell_line(part))
     out = []
+    below = wrapped_cells(cells)
+    follows = {id(b) for b in below.values()}
     for c in cells:
-        if not re.search(r"[^\W\d_]{2,}", c.text) or any(q.math for q in c.chars):
+        if id(c) in follows:
+            continue
+        lines = [c]
+        while id(lines[-1]) in below:
+            lines.append(below[id(lines[-1])])
+        if not re.search(r"[^\W\d_]{2,}", " ".join(l.text for l in lines)) or any(q.math for l in lines for q in l.chars):
+            continue
+        if len(lines) > 1:
+            box = union(l.box for l in lines)
+            limit = min([o.box[0] - 4 for o in cells if o.box[0] > box[2] and overlap(o.box[1], o.box[3], box[1], box[3]) > 1], default=table[2])
+            out.append((lines, (box[0], box[1], max(box[2], limit), box[3]), "left"))
             continue
         row = [o.box for o in cells if o is not c and overlap(o.box[1], o.box[3], c.box[1], c.box[3]) > 1]
         left = max([(b[2] + c.box[0]) / 2 for b in row if b[2] <= c.box[0]], default=table[0])
@@ -834,8 +1124,29 @@ def read_cells(table: Box, runs: list[list[Char]]) -> list[tuple[Line, Box, str]
         others = [o.box for o in cells if o is not c and overlap(o.box[0], o.box[2], c.box[0], c.box[2]) > 1]
         flush = sum(abs(b[0] - c.box[0]) < 1.5 for b in others)
         middle = sum(abs(b[0] + b[2] - c.box[0] - c.box[2]) < 3 for b in others)
-        out.append((c, (left, c.box[1], right, c.box[3]), "left" if flush >= middle and flush else "center"))
+        out.append(([c], (left, c.box[1], right, c.box[3]), "left" if flush >= middle and flush else "center"))
     return out
+
+
+def wrapped_cells(cells: list[Line]) -> dict[int, Line]:
+    """칸 안에서 줄이 바뀐 글을 잇는다. 다음 줄의 첫 낱말이 윗줄에 들어갈 자리가 없었어야 이어진 글이다."""
+    below: dict[int, Line] = {}
+    for a in cells:
+        column = [o.box for o in cells if abs(o.box[0] - a.box[0]) < 1.5]
+        b = next((b for b in cells if abs(b.box[0] - a.box[0]) < 1.5 and abs(a.size - b.size) < 0.3 and a.size * 0.9 < b.y - a.y < a.size * 1.45), None)
+        if not b or len(a.text) <= 12 or SENTENCE_END.search(a.text) and b.text[0].isupper():
+            continue
+        if any(abs(o.y - b.y) < 1 and o is not b and not re.search(r"[^\W\d_]", o.text) for o in cells) and \
+                any(abs(o.y - a.y) < 1 and o is not a and not re.search(r"[^\W\d_]", o.text) for o in cells):
+            continue                    # 줄마다 숫자가 딸려 있으면 저마다 다른 항목이다
+        if base_style([a]).bold != base_style([b]).bold or not re.search(r"[^\W\d_]{2}", a.text):
+            continue
+        word = next((i for i, c in enumerate(b.chars) if c.c.isspace()), len(b.chars))
+        needed = b.chars[word - 1].box[2] - b.box[0] + a.size * 0.2
+        full = a.box[2] + needed > max(o[2] for o in column) - 0.5
+        if full and (b.text[0].islower() or b.text[0] in "(/" or b.text[0].isdigit() or len(a.text) > 40):
+            below[id(a)] = b
+    return below
 
 
 def cell_line(chars: list[Char]) -> Line:
@@ -846,8 +1157,9 @@ def cell_line(chars: list[Char]) -> Line:
 
 
 def add_cells(paras: list[Para], cells, number: int, words: Counter) -> None:
-    for line, room, align in cells:
-        p = Para(f"p{number:03d}-{len(paras) + 1:02d}", number, "cell", [line], line.box, line.size, base_style([line]), align=align, spot=None)
+    for lines, room, align in cells:
+        p = Para(f"p{number:03d}-{len(paras) + 1:02d}", number, "cell", lines, union(l.box for l in lines), lines[0].size, base_style(lines),
+                 align=align, spot=None)
         p.room = room
         to_markup(p, words)
         paras.append(p)
@@ -903,15 +1215,31 @@ def grid_items(groups: list) -> set[int]:
     return out
 
 
+def join_wide(groups: list, body: float) -> list:
+    """두 단에 걸친 큰 수식은 줄 끝 조각이 오른쪽 단의 것으로 떨어져 나가기도 한다. 나란히 붙은 조각을 하나로 잇는다."""
+    for e in [g for g in groups if g[1] == "eq"]:
+        for g in [g for g in groups if g[1] == "eq" and g is not e]:
+            if not any(e is q for q in groups) or not any(g is q for q in groups):
+                continue
+            a, b = union(m.box for m in e[2]), union(m.box for m in g[2])
+            if overlap(a[1], a[3], b[1], b[3]) > 0.5 * min(a[3] - a[1], b[3] - b[1]) and \
+                    max(a[0], b[0]) - min(a[2], b[2]) < (body * 1.5 if e[0] == 0 else 5):
+                e[2].extend(g[2])
+                groups = [q for q in groups if q is not g]
+    return groups
+
+
 def absorb(groups: list, body: float) -> list:
     """수식 바로 아래의 작은 설명이나 외따로 떨어진 숫자를 그 수식에 합친다."""
+    groups = join_wide(groups, body)
     eqs = [(union(m.box for m in g[2]), g) for g in groups if g[1] == "eq"]
     rest, out = [], []
     for g in groups:
         if g[1] == "text":
             b = union(m.box for m in g[2])
-            tiny = all(m.size < body * 0.8 for m in g[2]) or len("".join(m.text for m in g[2])) <= 6
-            home = next((e for eb, e in eqs if tiny and b[0] > eb[0] - 20 and b[2] < eb[2] + 20 and overlap(b[1] - 7, b[3] + 7, eb[1], eb[3]) > 0), None)
+            tiny = all(m.size < body * 0.8 for m in g[2]) or len("".join(m.text for m in g[2])) <= 6 \
+                or len(g[2]) == 1 and len(g[2][0].text) < 25 and any(c.math for c in g[2][0].chars) and not (set(re.findall(r"[^\W\d_]{3,}", g[2][0].text)) - FUNCTIONS)
+            home = next((e for eb, e in eqs if tiny and b[0] > eb[0] - body * 3 and b[2] < eb[2] + 20 and overlap(b[1] - 7, b[3] + 7, eb[1], eb[3]) > 0), None)
             if not home and len(g[2]) == 1 and mostly_math(g[2][0]):
                 # 큰 괄호 안에서 끊긴 수식의 나머지 조각은 같은 높이에 나란히 놓여 있다.
                 home = next((e for eb, e in eqs if e[0] == g[0] and overlap(b[1], b[3], eb[1], eb[3]) > 0.5 * (b[3] - b[1])), None)
@@ -925,7 +1253,7 @@ def absorb(groups: list, body: float) -> list:
             out[-1][2].extend(g[2])
             continue
         out.append(g)
-    return out
+    return join_wide(out, body)
 
 
 def settle_headings(flow: list, frames: list[Box]):

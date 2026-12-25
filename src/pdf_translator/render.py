@@ -5,7 +5,8 @@ import re
 
 import pymupdf
 
-from .extract import BIG_SYMBOL, font_name
+from .embed import Embedder, outline
+from .extract import BIG_SYMBOL, bar_images, font_name
 from .languages import Language
 from .layout import PageLayout
 from .model import Box, Document, Para, contains, mark
@@ -51,6 +52,11 @@ def mark_out(page: pymupdf.Page, boxes: list[Box]) -> None:
 
 def wipe(page: pymupdf.Page, strips: list[Box], art: list[Box]) -> None:
     if art:
+        bars = [b for b in bar_images(page) if any(contains(a, b, 0.5) for a in art)]
+        if bars:
+            mark_out(page, bars)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                                  text=pymupdf.PDF_REDACT_TEXT_NONE)
         mark_out(page, art)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
@@ -58,6 +64,21 @@ def wipe(page: pymupdf.Page, strips: list[Box], art: list[Box]) -> None:
         mark_out(page, strips)
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                               text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+
+
+def widen(doc: pymupdf.Document) -> pymupdf.Document:
+    """폭이 0인 글자(≠의 사선, ↦의 꼬리)는 지우기에 걸리지 않으므로 눈에 띄지 않을 만큼만 폭을 준다."""
+    for xref in {f[0] for n in range(len(doc)) for f in doc.get_page_fonts(n) if f[0]}:
+        kind, value = doc.xref_get_key(xref, "Widths")
+        owner, key = xref, "Widths"
+        if kind == "xref":
+            owner, key = int(value.split()[0]), ""
+            value = doc.xref_object(owner, compressed=True)
+        if kind not in ("array", "xref") or not re.search(r"(?<![\d.])0(\.0*)?(?![\d.])", value):
+            continue
+        value = re.sub(r"(?<![\d.])0(\.0*)?(?![\d.])", "4", value)
+        doc.update_object(owner, value) if not key else doc.xref_set_key(owner, key, value)
+    return doc
 
 
 class Snippets:
@@ -73,6 +94,8 @@ class Snippets:
         doc.insert_pdf(source, from_page=index, to_page=index, links=False, annots=False)
         page, others, shield = doc[0], [], []
         for s, c in ((s, c) for b in page.get_text("rawdict", flags=0)["blocks"] for l in b["lines"] for s in l["spans"] for c in s["chars"]):
+            if not c["c"].strip() and not BIG_SYMBOL.match(font_name(s["font"])):          # 빈칸을 지우다가 바로 아래의 첨자까지 지우지 않게 한다
+                continue
             if isinstance(keep, tuple):          # 표와 그림은 영역으로 가른다
                 inside = keep[0] - 0.5 <= (c["bbox"][0] + c["bbox"][2]) / 2 <= keep[2] + 0.5 and keep[1] - 0.5 <= (c["bbox"][1] + c["bbox"][3]) / 2 <= keep[3] + 0.5
             else:
@@ -85,8 +108,9 @@ class Snippets:
                 deep = 3.0 if BIG_SYMBOL.match(font_name(s["font"])) else 1.0 if "SY" in s["font"].upper() else 0
                 if deep:
                     shield.append((x0, min(y0, oy - 0.8 * size), x1, max(y1, oy + deep * size)))
-                elif y1 - y0 > size * 1.25:
-                    shield.append(c["bbox"])
+                else:       # t̄의 막대처럼 겹쳐 찍은 글자를 지울 때 아래 글자가 함께 지워지지 않게 한다
+                    trim = 0.3 if x1 - x0 > 1 else -0.5
+                    shield.append((x0 + trim, y0, x1 - trim, y1))
             others.append(None if inside else c["bbox"])       # 남길 글자를 지나쳐 띠가 이어지지 않게 끊는다
         # 큰 괄호·루트는 글꼴 상자가 위아래 줄까지 뻗어 있어, 그 상자에 닿지 않는 곳만 골라 지운다.
         clear = [None if b is None else dodge(b, shield) for b in others] if shield else others
@@ -98,7 +122,7 @@ class Snippets:
     def prepare(self, number: int, marks: set) -> None:
         """수식만 남긴 가벼운 쪽을 먼저 만들어 두고, 하나씩은 거기서 잘라 낸다."""
         if number not in self.slim and marks:
-            self.slim[number] = self.copy(self.source, number - 1, marks, False)
+            self.slim[number] = lighten(self.copy(self.source, number - 1, marks, False))
 
     def get(self, number: int, box: Box, marks=None, without=frozenset()) -> pymupdf.Document:
         key = (number, box)
@@ -108,6 +132,20 @@ class Snippets:
             else:
                 self.cache[key] = self.copy(self.source, number - 1, box, True, without)
         return self.cache[key]
+
+
+def lighten(doc: pymupdf.Document) -> pymupdf.Document:
+    """수식이 들어 있지 않은 큰 그림을 비운다. 점이 수만 개인 그래프가 수식 조각마다 따라다니면 한 쪽에 수십 초가 걸린다."""
+    page = doc[0]
+    letters = lambda: len(page.get_text("text", flags=0).split())
+    before = letters()
+    for xref, *_ in page.get_xobjects():
+        data = doc.xref_stream(xref) or b""
+        if len(data) > 100_000:
+            doc.update_stream(xref, b" ")
+            if letters() != before:
+                doc.update_stream(xref, data)
+    return doc
 
 
 def dodge(box: Box, shield: list[Box]) -> Box | None:
@@ -146,8 +184,8 @@ def outside(boxes: list[Box | None]) -> list[Box]:
 
 
 def draw(doc: Document, layouts: list[PageLayout], lang: Language, out_path: str) -> None:
-    source, target = pymupdf.open(doc.path), pymupdf.open(doc.path)
-    snippets = Snippets(source)
+    source, target = widen(pymupdf.open(doc.path)), widen(pymupdf.open(doc.path))
+    snippets, embedder = Snippets(source), Embedder(target)
     needed: dict[int, set[Box]] = {}
     for layout in layouts:
         for m in layout.moved:
@@ -167,6 +205,7 @@ def draw(doc: Document, layouts: list[PageLayout], lang: Language, out_path: str
         links = page.get_links()
         gone = [l.box for p in layout.replaced for l in p.lines]
         art = [m.item.box for m in layout.moved] + [(a.box[0] - 1, a.box[1] - 1.2, a.box[2] + 1, a.box[3] + 1.2) for p in layout.replaced for a in p.atoms.values()]
+        art += [(r[0] - 1, r[1] - 0.8, r[2] + 1, r[3] + 0.8) for p in layout.replaced for r in p.rules]
         dropped = [l for l in links if any(contains(b, tuple(l["from"]), 1) for b in gone)]
         for m in layout.moved:
             if m.item.kind == "figure":          # 옮긴 그림의 원래 자리는 비운다
@@ -187,7 +226,7 @@ def draw(doc: Document, layouts: list[PageLayout], lang: Language, out_path: str
                 x = t.x + 0.3 * k
                 stamp(page, snippets.get(a.page, a.box, a.marks),
                       (x, t.y - (a.y - a.box[1]) * k, x + (a.box[2] - a.box[0]) * k, t.y + (a.box[3] - a.y) * k), a.box)
-        areas = write_text(target, page, layout, lang)
+        areas = write_text(target, page, layout, lang, embedder)
         for m in layout.moved:
             if m.item.kind == "text":
                 for i, l in enumerate(layout.page.links):
@@ -196,11 +235,13 @@ def draw(doc: Document, layouts: list[PageLayout], lang: Language, out_path: str
                         x0, y0, x1, y1 = l["from"]
                         areas.setdefault(layout.page.number * 10000 + i, []).append((x0 + dx, y0 + dy, x1 + dx, y1 + dy))
         relink(target, page, layout.page.links, dropped, areas, templates)
-    target.subset_fonts()
+    embedder.finish()
     target.save(out_path, garbage=4, deflate=True, use_objstms=1)
 
 
 def stamp(page, snippet, rect, clip) -> None:
+    if clip[2] - clip[0] < 0.01 or rect[2] - rect[0] < 0.01:       # 폭이 없는 기호는 찍을 것이 없다
+        return
     pad = 1.0      # 획이 상자 밖으로 조금 나간 부분까지 담는다
     k = (rect[2] - rect[0]) / max(0.1, clip[2] - clip[0])
     r = pymupdf.Rect(rect[0] - pad * k, rect[1] - pad * k, rect[2] + pad * k, rect[3] + pad * k)
@@ -208,10 +249,9 @@ def stamp(page, snippet, rect, clip) -> None:
     page.show_pdf_page(r, snippet, 0, clip=c)
 
 
-def write_text(doc, page, layout: PageLayout, lang: Language) -> dict[int, list[Box]]:
+def write_text(doc, page, layout: PageLayout, lang: Language, embedder: Embedder) -> dict[int, list[Box]]:
     """글리프 번호로 직접 그려 아랍어·힌디어 같은 문자의 모양을 지킨다."""
-    m, ops, names, areas = page.transformation_matrix, [], {}, {}
-    marked = lang.rtl or lang.code in ("hi", "th")
+    m, ops, shapes, areas = page.transformation_matrix, [], [], {}
     for t in layout.texts:
         p = t.piece
         if p.style.link is not None:
@@ -224,26 +264,27 @@ def write_text(doc, page, layout: PageLayout, lang: Language) -> dict[int, list[
         if p.atom or not p.face:
             continue
         glyphs = p.glyphs or p.face.shape(p.text, False, lang.code)[0]
-        if p.face.path not in names:
-            names[p.face.path] = f"tr{len(names)}"
-            page.insert_font(fontname=names[p.face.path], fontfile=p.face.path)
+        font = embedder.use(page, p.face)
         r, g, b = ((p.style.color >> s & 255) / 255 for s in (16, 8, 0))
         paint = f"{r:.3g} {g:.3g} {b:.3g} rg "
         paint += f"2 Tr {t.size * 0.028:.3f} w {r:.3g} {g:.3g} {b:.3g} RG " if p.face.fake_bold else "0 Tr "
         slant = 0.21 if p.face.fake_italic else 0
         x, moves = t.x, []
-        for gid, advance, dx, dy in glyphs:
+        for gid, advance, dx, dy, spelled in glyphs:
             at = pymupdf.Point(x + dx * t.size, t.y - dy * t.size) * m
-            moves.append(f"1 0 {slant} 1 {at.x:.2f} {at.y:.2f} Tm <{gid:04x}> Tj")
             x += advance * t.size
-        body = f"/{names[p.face.path]} {t.size:.2f} Tf {paint}" + " ".join(moves)
-        if marked and p.text.strip():
-            body = f"/Span <</ActualText <feff{p.text.encode('utf-16-be').hex()}>>> BDC {body} EMC"
+            if spelled:
+                moves.append(f"1 0 {slant} 1 {at.x:.2f} {at.y:.2f} Tm <{font.code(gid, spelled):04x}> Tj")
+            else:                   # 다른 글리프에 딸린 점이나 부호는 글자로 세지 않도록 그림으로 그린다
+                k = t.size / p.face.upem
+                bold = f"{0.028 * p.face.upem:.0f} w B" if p.face.fake_bold else "f"
+                shapes.append(f"q {paint} {k:.5f} 0 {slant * k:.5f} {k:.5f} {at.x:.2f} {at.y:.2f} cm {outline(p.face, gid)} {bold} Q")
+        body = f"/{font.name} {t.size:.2f} Tf {paint}" + " ".join(moves)
         ops.append(body)
     if ops:
         xref = doc.get_new_xref()
         doc.update_object(xref, "<<>>")
-        doc.update_stream(xref, ("q BT " + "\n".join(ops) + " ET Q").encode("ascii"))
+        doc.update_stream(xref, ("q BT " + "\n".join(ops) + " ET " + "\n".join(shapes) + " Q").encode("ascii"))
         doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{c} 0 R" for c in page.get_contents() + [xref]) + "]")
     return areas
 
