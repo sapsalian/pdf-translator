@@ -4,11 +4,42 @@
 
 Give it a research paper as a PDF and get back **the same pages with only the text translated**. Columns, tables, figures, formulas, links, bold text and colours stay where they were.
 
-![The English original on the left, the Korean translation on the right](docs/images/before-after.png)
+![An English paper turning into its Korean, Japanese, German and Arabic translations](docs/images/demo.gif)
 
 - Translates into 21 languages, including Korean, Japanese, Chinese, German and Arabic.
 - Uses the OpenAI API for the translation. A 26-page paper costs about $0.17 (December 2026).
 - Runs from the command line on Windows, macOS and Linux. Program messages are in Korean.
+
+**[Results](#results) · [Getting started](#getting-started) · [Before you use it](#before-you-use-it)**
+
+## Results
+
+The original is on the left, the Korean translation made by this tool on the right. The text is exactly what the default model returned, with no editing by hand.
+
+**Formulas** are moved over from the original, including those inside sentences.
+
+![A page with formulas, original and translation](docs/images/formulas.png)
+
+**Tables** keep their cells and numbers, and text that wraps around a table still does.
+
+![A page with a table, original and translation](docs/images/tables.png)
+
+**Figures** stay untouched; only captions and body text change.
+
+![A page with figures, original and translation](docs/images/figures.png)
+
+<details>
+<summary><b>More</b>: a full two-column page, and Japanese, German and Arabic</summary>
+
+![First page of a two-column paper, original and translation](docs/images/before-after.png)
+
+Line breaking follows the rules of each language, and right-to-left languages such as Arabic also get their columns in reverse order.
+
+![The same paper in Japanese, German and Arabic](docs/images/languages.png)
+
+</details>
+
+<sub>All papers shown are published under CC BY 4.0. [Sources](docs/compare/README.md#원문과-라이선스)</sub>
 
 ## Getting started
 
@@ -77,18 +108,6 @@ python -m pdf_translator 2403.19399v3.pdf --to de --pages 1 --translations examp
 | Choose the output file | `python -m pdf_translator paper.pdf --to fr -o result.pdf` |
 
 Without `--to`, the target is Korean. Language codes: `ko` `ja` `zh` `zh-TW` `en` `de` `fr` `es` `pt` `it` `pl` `tr` `vi` `ru` `uk` `el` `ar` `fa` `he` `hi` `th`. Thai also needs `python -m pip install -e ".[thai]"`.
-
-## More results
-
-Formulas are moved over from the original, and table cells keep their places.
-
-![Formulas and a table in a Korean translation](docs/images/formula-table.png)
-
-Line breaking follows the rules of each language, and right-to-left languages such as Arabic also get their columns in reverse order.
-
-![The same paper in Japanese, German and Arabic](docs/images/languages.png)
-
-<sub>All papers shown are published under CC BY 4.0. [Sources](docs/compare/README.md#원문과-라이선스)</sub>
 
 ## Before you use it
 

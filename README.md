@@ -4,11 +4,42 @@
 
 논문 PDF를 넣으면 **모양은 그대로, 글만 번역된 PDF**가 나옵니다. 단 나눔, 표, 그림, 수식, 링크, 굵은 글씨와 글자색이 제자리에 남습니다.
 
-![왼쪽은 영어 원문, 오른쪽은 한국어 번역본](docs/images/before-after.png)
+![영어 논문이 한국어, 일본어, 독일어, 아랍어 번역본으로 바뀌는 데모](docs/images/demo.gif)
 
 - 한국어, 일본어, 중국어, 독일어, 아랍어 등 [21개 언어](docs/usage.md#지원-언어)로 번역합니다.
 - 번역은 OpenAI API가 합니다. 26쪽 논문 한 편에 약 $0.17가 듭니다(2026년 12월 기준).
 - Windows, Mac, Linux에서 명령 한 줄로 씁니다.
+
+**[결과 비교](#결과-비교) · [시작하기](#시작하기) · [쓰기 전에 알아 둘 점](#쓰기-전에-알아-둘-점)**
+
+## 결과 비교
+
+왼쪽이 원문, 오른쪽이 이 도구로 만든 번역본입니다. 기본 모델이 번역한 그대로이고, 손으로 고치지 않았습니다.
+
+**수식** 문장 속 수식까지 원본 그대로 옮깁니다.
+
+![수식이 많은 쪽의 원문과 번역본](docs/images/formulas.png)
+
+**표** 칸과 숫자를 지키고, 표를 비켜 흐르는 본문도 그대로 비켜 흐릅니다.
+
+![표가 있는 쪽의 원문과 번역본](docs/images/tables.png)
+
+**그림** 그림은 그대로 두고 설명과 본문만 바꿉니다.
+
+![그림이 있는 쪽의 원문과 번역본](docs/images/figures.png)
+
+<details>
+<summary><b>더 보기</b>: 두 단 논문 한 쪽 전체, 일본어·독일어·아랍어 번역본</summary>
+
+![두 단 논문 첫 쪽의 원문과 번역본](docs/images/before-after.png)
+
+언어마다 줄바꿈 규칙이 다르고, 아랍어처럼 오른쪽에서 왼쪽으로 쓰는 언어는 단의 순서도 뒤집습니다.
+
+![같은 논문의 일본어, 독일어, 아랍어 번역본](docs/images/languages.png)
+
+</details>
+
+<sub>그림 속 논문은 모두 CC BY 4.0으로 공개된 것입니다. [출처](docs/compare/README.md#원문과-라이선스)</sub>
 
 ## 시작하기
 
@@ -80,18 +111,6 @@ python -m pdf_translator 2403.19399v3.pdf --pages 1 --translations examples/tran
 | 모든 옵션 보기 | `python -m pdf_translator --help` |
 
 `python -m pdf_translator` 대신 짧게 `pdf-translator`라고 써도 됩니다. 모든 옵션과 문제 해결 방법은 [사용 설명서](docs/usage.md)에 있습니다.
-
-## 결과 더 보기
-
-수식은 원본의 것을 그대로 옮기고, 표는 칸을 지키며 글만 바꿉니다.
-
-![한국어로 번역한 수식과 표](docs/images/formula-table.png)
-
-언어마다 줄바꿈 규칙이 다르고, 아랍어처럼 오른쪽에서 왼쪽으로 쓰는 언어는 단의 순서도 뒤집습니다.
-
-![같은 논문의 일본어, 독일어, 아랍어 번역본](docs/images/languages.png)
-
-<sub>그림 속 논문은 모두 CC BY 4.0으로 공개된 것입니다. [출처](docs/compare/README.md#원문과-라이선스)</sub>
 
 ## 쓰기 전에 알아 둘 점
 
