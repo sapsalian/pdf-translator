@@ -225,7 +225,7 @@ def translate(units: list[Unit], lang: Language, ask: Ask, cache: Path | None = 
         with ThreadPoolExecutor(workers) as pool:
             for part in pool.map(run, batches(todo, 5000 if attempt == 0 else 1)):
                 done.update(part)
-        save()
+                save()                              # 도중에 멈춰도 받은 번역은 남긴다
     for u in units:
         if u.id in spare and not acceptable(u.text, done.get(u.id)):
             done[u.id] = spare[u.id]

@@ -4,6 +4,7 @@ import re
 import pymupdf
 import pytest
 
+from dataclasses import replace
 from pathlib import Path
 
 from pdf_translator.check import collisions, glyphs
@@ -351,6 +352,21 @@ def test_answers_attached_to_the_wrong_paragraph_are_asked_again():
     done, failed = translate(units, language("ko"), ask, workers=1)
     assert done["a"] == right["a"] and done["b"] == right["b"] and done["c"] == right["c"] and not failed
     assert calls.count(["c"]) == 1          # 정당한 숫자 변환은 되풀이해 묻지 않는다
+
+
+def test_finished_batches_survive_an_interruption(paper, tmp_path):
+    units = make_units(extract(paper))
+    long = [replace(u, text=u.text + " word" * 1200) for u in units if u.kind != "cell"][:3]        # 문단마다 한 묶음이 되게 한다
+    cache, asked = tmp_path / "c.json", []
+
+    def stops(prompt, batch):
+        asked.append(batch)
+        if len(asked) > 1:
+            raise KeyboardInterrupt
+        return {k: "번역 " + v for k, v in batch.items()}
+    with pytest.raises(KeyboardInterrupt):
+        translate(long, language("ko"), lambda p, b: {} if "text" in b else stops(p, b), cache, workers=1)
+    assert list(asked[0])[0] in json.loads(cache.read_text(encoding="utf-8"))
 
 
 def test_cache_avoids_asking_again(paper, tmp_path):
