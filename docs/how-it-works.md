@@ -75,7 +75,7 @@ flowchart LR
 
 | 파일 (`src/pdf_translator/`) | 역할 |
 |---|---|
-| `cli.py` | 명령줄 옵션과 안내 |
+| `cli.py`, `messages.py` | 명령줄 옵션과 안내문(영어, 한국어) |
 | `extract.py` | PDF에서 문단, 표, 그림, 수식을 되살림 |
 | `model.py` | 문서, 쪽, 문단 등 함께 쓰는 자료형 |
 | `units.py` | 끊긴 문단을 이어 번역 단위로 만듦 |

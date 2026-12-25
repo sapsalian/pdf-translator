@@ -1,137 +1,141 @@
-# 사용 설명서
+# User guide
 
-처음이라면 [README의 시작하기](../README.ko.md#시작하기)부터 보세요. 이 문서는 설치를 마친 뒤 필요한 자세한 내용입니다.
+[한국어](usage.ko.md)
 
-- [옵션](#옵션)
-- [만들어지는 파일](#만들어지는-파일)
-- [모델과 비용](#모델과-비용)
-- [지원 언어](#지원-언어)
-- [글꼴](#글꼴)
-- [API 없이 쓰기](#api-없이-쓰기)
-- [문제 해결](#문제-해결)
-- [알려진 한계](#알려진-한계)
+New here? Start with [Getting started](../README.md#getting-started) in the README. This page covers the details you may need after installing.
 
-아래에서는 짧은 이름인 `pdf-translator`로 적습니다. `python -m pdf_translator`와 같습니다.
+- [Options](#options)
+- [Files it creates](#files-it-creates)
+- [Models and cost](#models-and-cost)
+- [Languages](#languages)
+- [Fonts](#fonts)
+- [Using it without the API](#using-it-without-the-api)
+- [Troubleshooting](#troubleshooting)
+- [Known limits](#known-limits)
 
-## 옵션
+The examples below use the short name `pdf-translator`. It is the same as `python -m pdf_translator`.
+
+## Options
 
 ```
-pdf-translator 논문.pdf [옵션]
+pdf-translator paper.pdf [options]
 ```
 
-| 옵션 | 뜻 | 기본값 |
+| Option | Meaning | Default |
 |---|---|---|
-| `--to ja` | 번역할 언어. [지원 언어](#지원-언어)의 코드 | `ko` |
-| `-o 결과.pdf` | 저장할 파일 | 원본 옆의 `이름-언어.pdf` |
-| `--pages 1-3,7` | 이 쪽들만 번역. 나머지 쪽은 원문 그대로 결과에 남음 | 전체 |
-| `--model gpt-6-luna` | 번역에 쓸 OpenAI 모델 | `gpt-6.1-terra` |
-| `--effort low` | 모델의 추론 강도(`none`, `low`, `medium`, `high`) | 그 모델의 가장 낮은 값 |
-| `--install-fonts ja` | 그 언어에 필요한 글꼴을 받고 끝냄. `all`은 모든 언어 | |
-| `--export 원문.json` | 번역할 원문을 문단별로 저장하고 끝냄 | |
-| `--translations 번역.json` | API 대신 이 파일의 번역문을 사용 | |
-| `--pseudo` | API 없이 가짜 번역문으로 배치만 시험 | |
+| `--to ja` | Target language, as a code from [Languages](#languages) | `ko` |
+| `-o result.pdf` | Output file | `NAME-LANG.pdf` next to the original |
+| `--pages 1-3,7` | Translate only these pages. The other pages stay in the result untranslated | all |
+| `--model gpt-6-luna` | OpenAI model to use | `gpt-6.1-terra` |
+| `--effort low` | Reasoning effort of the model (`none`, `low`, `medium`, `high`) | the lowest the model allows |
+| `--install-fonts ja` | Download the fonts for this language and stop. `all` means every language | |
+| `--export source.json` | Save the text to translate, paragraph by paragraph, and stop | |
+| `--translations translated.json` | Use the translations in this file instead of the API | |
+| `--pseudo` | Test the layout with filler text, without the API | |
 
-## 만들어지는 파일
+Messages are shown in Korean on a Korean system and in English everywhere else. To choose, set the environment variable `PDF_TRANSLATOR_UI` to `en` or `ko`.
 
-`논문.pdf`를 한국어로 번역하면 같은 폴더에 두 파일이 생깁니다.
+## Files it creates
 
-- `논문-ko.pdf`: 번역본입니다.
-- `논문-ko.json`: 문단별 번역문과 용어표입니다. 다시 실행하면 이 파일에 있는 문단은 API에 요청하지 않습니다. 원문이 달라진 문단만 새로 번역합니다.
+Translating `paper.pdf` into Japanese creates two files in the same folder.
 
-**번역문을 직접 고치려면** `논문-ko.json`에서 해당 문단을 고친 뒤 아래처럼 실행하세요. API를 쓰지 않고 고친 내용 그대로 PDF를 다시 만듭니다. `{{1}}…{{/1}}`과 `{{m1}}`은 서식과 수식의 자리이므로 지우지 마세요.
+- `paper-ja.pdf`: the translated paper.
+- `paper-ja.json`: the translation of each paragraph and the glossary. When you run the command again, paragraphs in this file are not sent to the API. Only paragraphs whose original text has changed are translated again.
+
+**To correct a translation yourself**, edit the paragraph in `paper-ja.json` and run the command below. It rebuilds the PDF with your text, without using the API. Keep marks such as `{{1}}…{{/1}}` and `{{m1}}`: they hold the place of formatting and formulas.
 
 ```bash
-pdf-translator 논문.pdf --translations 논문-ko.json
+pdf-translator paper.pdf --to ja --translations paper-ja.json
 ```
 
-**처음부터 새로 번역하려면**(예: 모델을 바꿨을 때) 이 파일을 지우고 실행하세요.
+**To translate from scratch**, for example after switching models, delete this file and run the command again.
 
-## 모델과 비용
+## Models and cost
 
-26쪽 논문 한 편을 번역하는 비용입니다(2026년 12월 가격).
+Cost of translating one 26-page paper (prices of December 2026).
 
-| 모델 | 비용 | 특징 |
+| Model | Cost | Notes |
 |---|---|---|
-| `gpt-6.1-terra` (기본값) | 약 $0.17 | 비용과 품질의 균형이 가장 좋았음 |
-| `gpt-6-luna` | 약 $0.02 | 큰 오류는 적지만 어색한 표현이 많음 |
+| `gpt-6.1-terra` (default) | about $0.17 | The best balance of cost and quality |
+| `gpt-6-luna` | about $0.02 | Few serious errors, but a lot of awkward wording |
 
-실행이 끝나면 실제로 쓴 토큰 수가 표시됩니다. 비교 방법과 다른 모델의 결과는 [번역 품질 비교](quality.md)에 있습니다.
+The number of tokens actually used is shown at the end of each run. How the models were compared, and how others did, is in [Translation quality](quality.md) (in Korean).
 
-## 지원 언어
+## Languages
 
-| 코드 | 언어 | 코드 | 언어 | 코드 | 언어 |
+| Code | Language | Code | Language | Code | Language |
 |---|---|---|---|---|---|
-| `ko` | 한국어 | `es` | 스페인어 | `el` | 그리스어 |
-| `ja` | 일본어 | `pt` | 포르투갈어 | `ar` | 아랍어 |
-| `zh` | 중국어 간체 | `it` | 이탈리아어 | `fa` | 페르시아어 |
-| `zh-TW` | 중국어 번체 | `pl` | 폴란드어 | `he` | 히브리어 |
-| `en` | 영어 | `tr` | 튀르키예어 | `hi` | 힌디어 |
-| `de` | 독일어 | `ru` | 러시아어 | `th` | 태국어 |
-| `fr` | 프랑스어 | `uk` | 우크라이나어 | `vi` | 베트남어 |
+| `ko` | Korean | `es` | Spanish | `el` | Greek |
+| `ja` | Japanese | `pt` | Portuguese | `ar` | Arabic |
+| `zh` | Simplified Chinese | `it` | Italian | `fa` | Persian |
+| `zh-TW` | Traditional Chinese | `pl` | Polish | `he` | Hebrew |
+| `en` | English | `tr` | Turkish | `hi` | Hindi |
+| `de` | German | `ru` | Russian | `th` | Thai |
+| `fr` | French | `uk` | Ukrainian | `vi` | Vietnamese |
 
-확인한 범위는 언어마다 다릅니다.
+How much was checked depends on the language.
 
-- **한국어**: 형식이 다른 논문들을 통째로 번역해 확인했고, 번역 품질도 평가했습니다.
-- **일본어, 독일어, 아랍어**: 논문 한 편을 통째로 번역해 글자와 배치를 확인했습니다. 번역 품질은 평가하지 않았습니다.
-- **나머지 17개**: 논문 한 편의 앞 3쪽을 번역해 글자와 배치를 확인했습니다. 번역 품질은 평가하지 않았습니다.
+- **Korean**: whole papers in different formats were translated and checked, and translation quality was assessed.
+- **Japanese, German, Arabic**: one whole paper was translated to check characters and layout. Translation quality was not assessed.
+- **The other 17**: the first 3 pages of one paper were translated to check characters and layout. Translation quality was not assessed.
 
-원문은 영어 논문으로만 시험했습니다.
+Only papers written in English were used as originals.
 
-태국어는 낱말을 나누는 사전이 필요합니다. 설치할 때 `python -m pip install -e ".[thai]"`를 쓰세요.
+Thai needs a dictionary to split words. Install with `python -m pip install -e ".[thai]"`.
 
-## 글꼴
+## Fonts
 
-`--install-fonts`는 그 언어에 필요한 공개 글꼴(Noto, Tinos) 중 컴퓨터에 없는 것만 Google Fonts에서 받아 사용자 폴더의 `.pdf-translator/fonts`에 저장합니다. 한국어는 약 28MB, 모든 언어는 약 126MB입니다. 폴더를 바꾸려면 환경 변수 `PDF_TRANSLATOR_FONTS`에 경로를 넣으세요.
+`--install-fonts` downloads the open fonts (Noto, Tinos) that the language needs and your computer does not have. They come from Google Fonts and are stored in `.pdf-translator/fonts` in your home folder. Korean takes about 28 MB, all languages about 126 MB. To use another folder, set the environment variable `PDF_TRANSLATOR_FONTS` to its path.
 
-받지 않아도 컴퓨터에 쓸 만한 글꼴이 있으면 그것으로 번역본을 만듭니다. 이때 본문용 글꼴이 없으면 모양이 원본과 달라질 수 있어 안내가 나옵니다.
+You can also skip this step: if your computer has a font that works, it is used. When the preferred body font is missing, the result can look different from the original, and a message tells you so.
 
-## API 없이 쓰기
+## Using it without the API
 
-다른 번역기나 사람이 만든 번역문을 넣을 수 있습니다.
+You can put in translations made by a person or by another translator.
 
 ```bash
-pdf-translator 논문.pdf --export 원문.json          # 1. 번역할 문단을 뽑습니다
-# 2. 원문.json의 각 문단을 번역해 번역.json으로 저장합니다. 문단 번호와 {{…}} 표시는 그대로 둡니다
-pdf-translator 논문.pdf --translations 번역.json    # 3. 번역본을 만듭니다
+pdf-translator paper.pdf --export source.json                       # 1. extract the paragraphs
+# 2. translate each paragraph in source.json and save the result as translated.json; keep the paragraph ids and the {{…}} marks
+pdf-translator paper.pdf --to ja --translations translated.json     # 3. build the translated PDF
 ```
 
-내 PDF가 잘 처리되는지 배치만 먼저 보려면 `--pseudo`를 쓰세요. 뜻이 없는 가짜 번역문을 채워 넣습니다. `ko`, `ja`, `zh`, `de`, `ru`, `ar`, `hi`, `th`에서 쓸 수 있습니다.
+To see only how the layout of your PDF turns out, use `--pseudo`. It fills the pages with meaningless text. It works with `ko`, `ja`, `zh`, `de`, `ru`, `ar`, `hi` and `th`.
 
-## 문제 해결
+## Troubleshooting
 
-| 나타나는 일 | 해결 |
+| What you see | What to do |
 |---|---|
-| `pdf-translator` 명령을 찾을 수 없음 | `python -m pdf_translator`로 실행하세요. Mac과 Linux에서는 먼저 `source .venv/bin/activate`를 실행하세요. |
-| `환경 변수 OPENAI_API_KEY가 없습니다` | 새 터미널을 열면 키를 다시 넣어야 합니다. Windows에서 계속 쓰려면 `setx OPENAI_API_KEY "여기에 키"`를 한 번 실행하고 새 터미널을 여세요. |
-| `insufficient_quota` 오류 | OpenAI API 잔액이 없습니다. ChatGPT 구독과 별도로 충전해야 합니다. |
-| `번역할 글자를 찾지 못했습니다` | 스캔한 PDF입니다. 글자 인식(OCR)을 거친 파일도 결과를 보장하지 않습니다. |
-| `글꼴이 없습니다` | 안내에 나온 `--install-fonts` 명령을 실행하세요. |
-| `번역하지 못해 원문으로 남긴 문단` | 같은 명령을 다시 실행하면 그 문단만 다시 요청합니다. |
-| `다 들어가지 않은 글이 있습니다` | 번역문이 길어 자리가 모자란 쪽입니다. [번역문을 직접 고치는 방법](#만들어지는-파일)으로 그 쪽의 번역을 줄여 보세요. |
+| The command `pdf-translator` is not found | Run `python -m pdf_translator` instead. On macOS and Linux, run `source .venv/bin/activate` first. |
+| `The environment variable OPENAI_API_KEY is not set` | The key has to be set again in every new terminal. To keep it on Windows, run `setx OPENAI_API_KEY "your key"` once and open a new terminal. |
+| An `insufficient_quota` error | Your OpenAI API balance is empty. It is charged separately from a ChatGPT subscription. |
+| `No text to translate was found` | The PDF is a scan. Files that went through text recognition (OCR) may not work well either. |
+| `No … font found` | Run the `--install-fonts` command shown in the message. |
+| `paragraphs left in the original language` | Run the same command again. Only those paragraphs are requested again. |
+| `some text did not fit on page …` | The translation is too long for that page. Shorten it by [editing the translation](#files-it-creates). |
 
-### 배치가 예시와 조금 다를 때
+### When the layout differs slightly from the examples
 
-PDF를 읽는 라이브러리(PyMuPDF)의 버전에 따라 결과가 조금 달라집니다. 개발과 확인은 2.3으로 했습니다. 2026년 12월 현재 Python 3.15에는 2.x가 설치되지 않고 1.28이 대신 설치됩니다. 그래도 끝까지 동작하지만, 논문 14편을 비교했을 때 2편에서 겹치는 글자가 조금 늘었습니다. Python 3.12~3.14를 쓰면 이 차이가 없습니다.
+The result depends a little on the version of PyMuPDF, the library that reads the PDF. Development and checks used 2.3. As of December 2026, 2.x does not install on Python 3.15 and 1.28 is installed instead. Everything still works, but in a comparison of 14 papers, 2 had slightly more overlapping characters. Python 3.12 to 3.14 does not have this difference.
 
-해결되지 않으면 [이슈](https://github.com/sapsalian/pdf-translator/issues)에 PDF의 출처와 쪽 번호를 적어 주세요.
+If the problem remains, open an [issue](https://github.com/sapsalian/pdf-translator/issues) with the source of the PDF and the page number.
 
-## 알려진 한계
+## Known limits
 
-**번역하지 않는 것**
+**What is not translated**
 
-- 스캔한 PDF는 지원하지 않습니다.
-- 프로그램 코드, 의사코드(Algorithm), 참고문헌, 저자 정보, 그림 속 글자, 표 안의 예문은 원문 그대로 둡니다.
+- Scanned PDFs are not supported.
+- Program code, pseudocode (Algorithm), references, author details, text inside figures and example sentences inside tables stay as they are.
 
-**배치**
+**Layout**
 
-- 문장마다 큰 수식이 끼어든 쪽(예: IEEE 두 단 논문의 증명 부록)에서는 글자가 겹치거나, 수식과 한 줄에 놓인 짧은 영어가 번역되지 않고 남을 수 있습니다.
-- 긴 문장 속 수식은 중간에서 줄을 바꾸지 못합니다.
+- On pages with tall formulas in most sentences, such as proof appendices of two-column IEEE papers, characters can overlap, and short English text on the same line as a formula can stay untranslated.
+- A formula inside a sentence cannot be broken across lines.
 
-**복사와 검색**
+**Copying and searching**
 
-- 큰 기호가 있는 수식 근처에서는 화면에 보이지 않는 원문 글자가 남아 복사나 검색에 걸릴 수 있습니다.
-- 아랍어, 힌디어, 태국어는 PDF 프로그램에 따라 복사한 낱말이 조금 어긋날 수 있습니다.
+- Near formulas with large symbols, invisible characters of the original can remain and show up when you copy or search.
+- In Arabic, Hindi and Thai, copied words can come out slightly wrong in some PDF viewers.
 
-**검사**
+**Checks**
 
-- 자동 검사는 배치와 누락, 숫자, 괄호, 서식 표시만 봅니다. 오역은 걸러 내지 못합니다.
+- The automatic checks cover layout, missing text, numbers, brackets and formatting marks. They do not catch wrong translations.
