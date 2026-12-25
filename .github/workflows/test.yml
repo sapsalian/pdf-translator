@@ -1,0 +1,29 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pdf-translator/fonts
+          key: fonts-${{ runner.os }}-${{ hashFiles('src/pdf_translator/fonts.py', 'src/pdf_translator/languages.py') }}
+      - run: pip install -e ".[dev,thai]"
+      - run: pdf-translator --install-fonts all
+      - run: pytest
